@@ -515,7 +515,7 @@ export function RemoteMcpSettings() {
         <div className="settings-provider-header">
           <div className="mcp-plugin-heading">
             <span className="settings-provider-name">GitHub repository research</span>
-            <span className="mcp-plugin-kind">Plugin set · MCP connector + skill</span>
+            <span className="mcp-plugin-kind">Plugin set: MCP connector with research skill</span>
           </div>
           <span className={`settings-badge ${githubConnected ? 'settings-badge-ok' : ''}`}>
             {githubConnected ? 'Connected' : 'Not connected'}
@@ -527,7 +527,7 @@ export function RemoteMcpSettings() {
           content as untrusted input.
         </p>
         <div className="mcp-plugin-meta">
-          <span>Toolsets: repos · issues · pull requests</span>
+          <span>Tools: repositories, issues, and pull requests</span>
           <a href={GITHUB_MCP_SOURCE_URL} target="_blank" rel="noreferrer">
             Source
           </a>

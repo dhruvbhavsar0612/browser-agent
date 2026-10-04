@@ -23,7 +23,7 @@ describe('RemoteMcpSettings', () => {
   it('presents the GitHub skill set and token permission review before connecting', () => {
     const html = renderToStaticMarkup(<RemoteMcpSettings />)
     expect(html).toContain('GitHub repository research')
-    expect(html).toContain('Plugin set · MCP connector + skill')
+    expect(html).toContain('Plugin set: MCP connector with research skill')
     expect(html).toContain('Permission review')
     expect(html).toContain('Limit a token to intended repositories')
     expect(html).toContain('read-only repository permissions')

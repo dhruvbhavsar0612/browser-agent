@@ -1,5 +1,6 @@
 .session-switcher {
   position: relative;
+  z-index: 61;
   min-width: 0;
   max-width: 160px;
 }
@@ -66,7 +67,9 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
-  box-shadow: var(--shadow-elevated), 0 16px 40px rgba(0, 0, 0, 0.15);
+  box-shadow:
+    var(--shadow-elevated),
+    0 16px 40px rgba(0, 0, 0, 0.15);
   animation: session-menu-in var(--motion-fast) var(--ease-out) both;
 }
 

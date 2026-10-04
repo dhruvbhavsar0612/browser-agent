@@ -27,6 +27,8 @@ export const MessageType = z.enum([
   'oauth.disconnect',
   'models.list',
   'models.discover',
+  'provider.test',
+  'provider.connect',
   'model.test',
   'mcp.server.list',
   'mcp.server.create',

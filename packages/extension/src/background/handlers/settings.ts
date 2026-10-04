@@ -2,9 +2,11 @@ import {
   ConfigService,
   CredentialVault,
   ModelsDevService,
+  catalogToProviders,
   createResponse,
   credentialSecretToApiKey,
   fetchOpenAICompatibleModels,
+  getBundledSnapshot,
   generateText,
   getModel,
   isCredentialProviderId,
@@ -13,6 +15,7 @@ import {
   OPENCODE_PROVIDER_DEFAULTS,
   providerInfoFromEnabledConfig,
   resolveProviderBaseURL,
+  isSecureRemoteUrl,
   type Envelope,
   type ModelDiscoverySource,
   type ProviderDiscoveryResult,
@@ -222,6 +225,149 @@ export async function runModelTest(
   }
 }
 
+export type ProviderConnectionDraft = {
+  providerId: string
+  name?: string
+  api?: string
+  secret?: string
+  headers?: Record<string, string>
+}
+
+/** Test a connection without saving its endpoint or credential. */
+export async function probeProviderConnection(
+  draft: ProviderConnectionDraft,
+  deps: { vault: CredentialVault },
+): Promise<{ provider: ProviderInfo; text: string }> {
+  const providerId = draft.providerId.trim().toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(providerId)) {
+    throw new Error(
+      'Provider ID must use lowercase letters, numbers, dots, dashes, or underscores.',
+    )
+  }
+
+  const configuredSecret = draft.secret?.trim()
+  const storedCredential = configuredSecret ? null : await deps.vault.get(providerId)
+  const apiKey = configuredSecret
+    ? configuredSecret
+    : storedCredential
+      ? credentialSecretToApiKey(storedCredential.secret, storedCredential.type)
+      : undefined
+  const baseURL = resolveProviderBaseURL(providerId, draft.api)
+  const headers = draft.headers ?? {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (!name.trim() || typeof value !== 'string') {
+      throw new Error('Advanced headers must be named string values.')
+    }
+    if (/^(authorization|proxy-authorization|x-api-key|api-key|x-auth-token)$/i.test(name)) {
+      throw new Error(`Store secret header “${name}” in the encrypted credential vault.`)
+    }
+  }
+
+  if (baseURL && !isSecureRemoteUrl(baseURL)) {
+    throw new Error('Provider URLs must use HTTPS. HTTP is allowed for localhost only.')
+  }
+
+  let provider: ProviderInfo
+  let testModelId: string
+  const catalogProviders = catalogToProviders(getBundledSnapshot())
+  const catalogProvider = catalogProviders.find((item) => item.id === providerId)
+
+  if (MODELS_DEV_PROVIDERS.has(providerId)) {
+    if (!apiKey) throw new Error(`Add an API key for ${draft.name?.trim() || providerId} first.`)
+    if (!catalogProvider?.models[0]) {
+      throw new Error(`No bundled test model is available for ${providerId}.`)
+    }
+    provider = {
+      ...catalogProvider,
+      name: draft.name?.trim() || catalogProvider.name,
+    }
+    testModelId = catalogProvider.models[0].id
+  } else {
+    const resolvedURL = baseURL?.trim()
+    if (!resolvedURL) {
+      throw new Error('Add a provider URL before testing this connection.')
+    }
+    if (isCredentialProviderId(providerId) && !apiKey) {
+      throw new Error(`Add an API key for ${draft.name?.trim() || providerId} first.`)
+    }
+    provider = await fetchOpenAICompatibleModels({
+      baseURL: resolvedURL,
+      apiKey,
+      headers,
+      providerID: providerId,
+      name: draft.name?.trim() || providerId,
+    })
+    testModelId = provider.models[0]?.id ?? ''
+    if (!testModelId) throw new Error('The provider returned no models.')
+  }
+
+  const model = await getModel(providerId, testModelId, {
+    apiKey,
+    baseURL,
+    headers,
+    name: draft.name?.trim() || provider.name,
+    sessionID: 'provider-connection-test',
+    requestID: 'provider-connection-test',
+  })
+  const result = await generateText({
+    model,
+    prompt: 'Reply with exactly: connected',
+    maxOutputTokens: 8,
+  })
+  return { provider, text: result.text.trim() || 'Connection succeeded.' }
+}
+
+async function connectProviderDraft(
+  draft: ProviderConnectionDraft,
+  deps: { vault: CredentialVault; models: ModelsDevService; config: ConfigService },
+): Promise<{
+  provider: ProviderInfo
+  config: Awaited<ReturnType<ConfigService['get']>>
+  entries: VaultListEntry[]
+}> {
+  const providerId = draft.providerId.trim().toLowerCase()
+  const probe = await probeProviderConnection(draft, deps)
+  const cfg = await deps.config.get()
+  const secret = draft.secret?.trim()
+
+  const existingModels = cfg.provider[providerId]?.models ?? {}
+  const models = Object.fromEntries(
+    probe.provider.models.map((model) => [
+      model.id,
+      {
+        ...existingModels[model.id],
+        name: model.name,
+        tool_call: model.toolCall,
+        enabled: existingModels[model.id]?.enabled ?? false,
+      },
+    ]),
+  )
+  const previousCredential = secret ? await deps.vault.get(providerId, 'api') : undefined
+  if (secret) await deps.vault.set(providerId, secret)
+  let providerConfig: Awaited<ReturnType<ConfigService['get']>>
+  try {
+    providerConfig = await deps.config.set({
+      provider: {
+        [providerId]: {
+          enabled: true,
+          name: draft.name?.trim() || providerId,
+          ...(draft.api?.trim() ? { api: draft.api.trim() } : {}),
+          options: { headers: draft.headers ?? {} },
+          models,
+        },
+      },
+    })
+  } catch (error) {
+    if (secret) {
+      if (previousCredential) await deps.vault.set(providerId, previousCredential.secret, 'api')
+      else await deps.vault.delete(providerId, 'api')
+    }
+    throw error
+  }
+  await deps.models.cacheProvider(probe.provider, { source: 'network' })
+  return { provider: probe.provider, config: providerConfig, entries: await deps.vault.list() }
+}
+
 export interface SettingsHandlerDeps {
   vault: CredentialVault
   models: ModelsDevService
@@ -288,6 +434,16 @@ export function registerSettingsHandlers(bus: MessageBus, deps: SettingsHandlerD
         { forceRefresh: payload.forceRefresh ?? true },
       )
       return createResponse(message, 'models.discover', result)
+    })
+    .on('provider.test', async (message) => {
+      const draft = (message.payload ?? {}) as ProviderConnectionDraft
+      const result = await probeProviderConnection(draft, { vault })
+      return createResponse(message, 'provider.test', result)
+    })
+    .on('provider.connect', async (message) => {
+      const draft = (message.payload ?? {}) as ProviderConnectionDraft
+      const result = await connectProviderDraft(draft, { vault, models, config })
+      return createResponse(message, 'provider.connect', result)
     })
     .on('model.test', async (message) => {
       const payload = (message.payload ?? {}) as {

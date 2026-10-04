@@ -4,7 +4,7 @@ export default defineManifest({
   manifest_version: 3,
   name: 'Browser Agent',
   description: 'BYOK browser AI agent — act on the web like a user',
-  version: '0.0.1',
+  version: '0.5.2',
   minimum_chrome_version: '116',
   icons: {
     '16': 'public/icons/icon-16.png',

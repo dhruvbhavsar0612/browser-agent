@@ -1370,6 +1370,24 @@
   max-height: 360px;
 }
 
+.mcp-permission-review {
+  gap: 8px;
+  padding: 14px 16px;
+  border-color: var(--settings-border, rgba(255, 255, 255, 0.12));
+}
+
+.mcp-permission-review ul {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--settings-muted, inherit);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.mcp-permission-review .settings-hint {
+  margin: 0;
+}
+
 .settings-backup-panel {
   max-width: 900px;
   gap: 14px;

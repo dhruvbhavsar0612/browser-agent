@@ -45,6 +45,7 @@ export interface McpHandlerDeps {
   vault: CredentialVault
   registry: RemoteMcpRegistry
   marketplace: McpMarketplaceService
+  discoverGitHubDraft?: typeof discoverGitHubDraft
 }
 
 function oauthRedirectUrl(): string {
@@ -68,6 +69,7 @@ async function launchIdentityFlow(url: string): Promise<string> {
 }
 
 export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void {
+  const discoverDraft = deps.discoverGitHubDraft ?? discoverGitHubDraft
   bus
     .on('mcp.server.list', async (message) => {
       const config = await deps.config.get()
@@ -215,12 +217,12 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
     })
     .on('mcp.github.test', async (message) => {
       const { token } = McpGitHubTestPayload.parse(message.payload)
-      const discovery = await discoverGitHubDraft(token)
+      const discovery = await discoverDraft(token)
       return createResponse(message, 'mcp.github.test', { discovery })
     })
     .on('mcp.github.connect', async (message) => {
       const payload = McpGitHubConnectPayload.parse(message.payload)
-      const discovery = await discoverGitHubDraft(payload.token)
+      const discovery = await discoverDraft(payload.token)
       const availableTools = new Set(discovery.tools.map((tool) => tool.name))
       const unavailable = payload.enabledTools.filter((tool) => !availableTools.has(tool))
       if (unavailable.length > 0) {
@@ -229,10 +231,7 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
 
       const currentConfig = await deps.config.get()
       const existingServer = currentConfig.mcp[GITHUB_MCP_SERVER_ID]
-      if (
-        existingServer &&
-        existingServer.provenance?.sourceId !== 'github/github-mcp-server'
-      ) {
+      if (existingServer && existingServer.provenance?.sourceId !== 'github/github-mcp-server') {
         throw new Error(
           `A different MCP server already uses the ID "${GITHUB_MCP_SERVER_ID}". Rename or remove it before installing this plugin.`,
         )

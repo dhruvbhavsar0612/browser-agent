@@ -546,9 +546,26 @@ export function RemoteMcpSettings() {
                 }}
               />
             </label>
+            <div className="settings-provider mcp-permission-review">
+              <strong>Permission review</strong>
+              <ul>
+                <li>Choose only the repositories this connection should access.</li>
+                <li>
+                  Grant read-only repository permissions for metadata, contents, issues, and pull
+                  requests.
+                </li>
+                <li>
+                  The connector enables GitHub MCP read-only mode and only the tools you select
+                  after discovery.
+                </li>
+              </ul>
+              <p className="settings-hint">
+                GitHub controls the token’s actual access. Browser Agent stores it in the encrypted
+                local vault and never syncs it.
+              </p>
+            </div>
             <p className="settings-hint">
-              Limit the token to selected repositories, with read-only metadata, contents, issues,
-              and pull request permissions. It is stored in the encrypted local vault.{' '}
+              Create a fine-grained personal access token with repository-only access.{' '}
               <a
                 href="https://github.com/settings/personal-access-tokens/new"
                 target="_blank"

@@ -20,6 +20,17 @@ describe('RemoteMcpSettings', () => {
     expect(html).toContain('Custom Remote MCP')
   })
 
+  it('presents the GitHub skill set and token permission review before connecting', () => {
+    const html = renderToStaticMarkup(<RemoteMcpSettings />)
+    expect(html).toContain('GitHub repository research')
+    expect(html).toContain('Plugin set · MCP connector + skill')
+    expect(html).toContain('Permission review')
+    expect(html).toContain('Choose only the repositories this connection should access')
+    expect(html).toContain('read-only repository permissions')
+    expect(html).toContain('Test and discover')
+    expect(html).not.toContain('Save and connect')
+  })
+
   it('renders preset section label', () => {
     const html = renderToStaticMarkup(<RemoteMcpSettings />)
     expect(html).toContain('Presets')

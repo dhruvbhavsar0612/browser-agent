@@ -3,6 +3,8 @@ import {
   CredentialVault,
   McpMarketplaceService,
   RemoteMcpRegistry,
+  GITHUB_MCP_SERVER_ID,
+  GITHUB_RESEARCH_SKILL,
   createMemoryStorage,
   createRequest,
   type McpDiscovery,
@@ -29,6 +31,21 @@ const discovery: McpDiscovery = {
   prompts: [{ name: 'summarize' }],
 }
 
+const githubDiscovery: McpDiscovery = {
+  ...discovery,
+  serverId: GITHUB_MCP_SERVER_ID,
+  serverName: 'GitHub',
+  serverVersion: { name: 'github-mcp-server', version: '1.0.0' },
+  tools: [
+    {
+      name: 'get_file_contents',
+      inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: true },
+    },
+    { name: 'create_issue', inputSchema: { type: 'object' } },
+  ],
+}
+
 describe('remote MCP message handlers', () => {
   const storage = createMemoryStorage()
   const config = new ConfigService(storage)
@@ -40,6 +57,7 @@ describe('remote MCP message handlers', () => {
     close: vi.fn().mockResolvedValue(undefined),
     closeAll: vi.fn().mockResolvedValue(undefined),
     clearCachedDiscovery: vi.fn().mockResolvedValue(undefined),
+    cacheDiscovery: vi.fn().mockResolvedValue(undefined),
     listResources: vi.fn().mockResolvedValue(discovery.resources),
     readResource: vi.fn().mockResolvedValue({ content: [] }),
     disconnectOAuth: vi.fn().mockResolvedValue(undefined),
@@ -59,13 +77,14 @@ describe('remote MCP message handlers', () => {
       },
     ]),
   } as unknown as McpMarketplaceService
+  const discoverGitHubDraft = vi.fn().mockResolvedValue(githubDiscovery)
   const bus = createMessageBus()
 
   beforeEach(async () => {
     await config.reset()
     await vault.clear()
     vi.clearAllMocks()
-    registerMcpHandlers(bus, { config, vault, registry, marketplace })
+    registerMcpHandlers(bus, { config, vault, registry, marketplace, discoverGitHubDraft })
   })
 
   it('creates, tests, discovers, filters, and deletes a server', async () => {
@@ -163,5 +182,39 @@ describe('remote MCP message handlers', () => {
     )
     expect((imported.payload as { id: string }).id).toBe('official-docs')
     expect((await config.get()).mcp['official-docs']?.provenance?.provider).toBe('official-mcp')
+  })
+
+  it('keeps GitHub discovery staged, then saves the selected toolset and skill with the token', async () => {
+    const tested = await dispatchMcpMessage(
+      bus,
+      createRequest('mcp.github.test', { token: 'fine-grained-token' }),
+    )
+    expect(tested.payload).toMatchObject({ discovery: { serverId: GITHUB_MCP_SERVER_ID } })
+    expect((await config.get()).mcp[GITHUB_MCP_SERVER_ID]).toBeUndefined()
+    expect(await vault.getMcp(GITHUB_MCP_SERVER_ID)).toBeUndefined()
+
+    const connected = await dispatchMcpMessage(
+      bus,
+      createRequest('mcp.github.connect', {
+        token: 'fine-grained-token',
+        enabledTools: ['get_file_contents'],
+        enableSkill: true,
+      }),
+    )
+    const savedConfig = await config.get()
+    expect(connected.type).toBe('mcp.github.connect')
+    expect(savedConfig.mcp[GITHUB_MCP_SERVER_ID]).toMatchObject({
+      headers: { 'X-MCP-Readonly': 'true', 'X-MCP-Toolsets': 'repos,issues,pull_requests' },
+      tools: {
+        get_file_contents: { enabled: true },
+        create_issue: { enabled: false },
+      },
+    })
+    expect(savedConfig.marketplaceSkills[GITHUB_RESEARCH_SKILL.id]).toMatchObject({
+      connectorId: GITHUB_MCP_SERVER_ID,
+      enabled: true,
+      provenance: { sourceId: GITHUB_RESEARCH_SKILL.id },
+    })
+    expect((await vault.getMcp(GITHUB_MCP_SERVER_ID))?.secret).toBe('fine-grained-token')
   })
 })

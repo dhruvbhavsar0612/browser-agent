@@ -319,6 +319,12 @@ export class RemoteMcpRegistry {
     await this.storage.setLocal(MCP_DISCOVERY_CACHE_KEY, cache)
   }
 
+  async cacheDiscovery(discovery: McpDiscovery): Promise<void> {
+    const cache = await this.readCache()
+    cache[discovery.serverId] = discovery
+    await this.storage.setLocal(MCP_DISCOVERY_CACHE_KEY, cache)
+  }
+
   async callTool(
     serverId: string,
     toolName: string,

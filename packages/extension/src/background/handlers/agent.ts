@@ -4,6 +4,7 @@ import {
   PermissionEngine,
   buildRunRuleset,
   appendBrowserToolSkill,
+  activeMarketplaceSkillInstructions,
   createMcpAiSdkTools,
   credentialSecretToApiKey,
   filterToolsByPermission,
@@ -215,7 +216,13 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
       }
       const availableTools = filterToolsByPermission(listTools(), ruleset)
 
-      let systemPrompt = appendBrowserToolSkill(agentInfo?.prompt, agentName)
+      let systemPrompt =
+        [
+          appendBrowserToolSkill(agentInfo?.prompt, agentName),
+          ...activeMarketplaceSkillInstructions(appConfig),
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join('\n\n') || undefined
       if (boundTabId != null) {
         const tab = await browserBridge.tabsGet(boundTabId)
         if (tab) {

@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type {
   McpDiscovery,
+  McpDiscoveredTool,
   McpHealth,
   McpMarketplaceConnector,
   McpServerConfigType,
   McpServerPreset,
   McpVaultListEntry,
+  MarketplaceSkillConfigType,
 } from '@browser-agent/core'
-import { searchMcpPresets } from '@browser-agent/core'
+import {
+  GITHUB_MCP_SERVER_ID,
+  GITHUB_MCP_SERVER_URL,
+  GITHUB_MCP_SOURCE_URL,
+  GITHUB_RESEARCH_SKILL,
+  searchMcpPresets,
+} from '@browser-agent/core'
 import { sendRequest } from './client.js'
 
 type ServerMap = Record<string, McpServerConfigType>
@@ -69,6 +77,14 @@ export function RemoteMcpSettings() {
   const [tokens, setTokens] = useState<Record<string, string>>({})
   const [toolSearch, setToolSearch] = useState<Record<string, string>>({})
   const [health, setHealth] = useState<Record<string, McpHealth>>({})
+  const [marketplaceSkills, setMarketplaceSkills] = useState<
+    Record<string, MarketplaceSkillConfigType>
+  >({})
+  const [githubToken, setGithubToken] = useState('')
+  const [githubTest, setGithubTest] = useState<McpDiscovery | null>(null)
+  const [githubSelectedTools, setGithubSelectedTools] = useState<string[]>([])
+  const [githubSkillEnabled, setGithubSkillEnabled] = useState(true)
+  const [githubReplacingToken, setGithubReplacingToken] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -87,6 +103,7 @@ export function RemoteMcpSettings() {
       servers?: ServerMap
       discoveries?: McpDiscovery[]
       credentials?: McpVaultListEntry[]
+      marketplaceSkills?: Record<string, MarketplaceSkillConfigType>
     }
     const nextServers = payload.servers ?? {}
     setServers(nextServers)
@@ -94,6 +111,9 @@ export function RemoteMcpSettings() {
       Object.fromEntries((payload.discoveries ?? []).map((item) => [item.serverId, item])),
     )
     setCredentials(payload.credentials ?? [])
+    const skills = payload.marketplaceSkills ?? {}
+    setMarketplaceSkills(skills)
+    setGithubSkillEnabled(skills[GITHUB_RESEARCH_SKILL.id]?.enabled ?? true)
     setDrafts(
       Object.fromEntries(Object.entries(nextServers).map(([id, server]) => [id, toDraft(server)])),
     )
@@ -332,6 +352,70 @@ export function RemoteMcpSettings() {
     })
   }
 
+  async function testGitHubPlugin() {
+    const token = githubToken.trim()
+    if (!token) return
+    await run('github-test', async () => {
+      const response = await request('mcp.github.test', { token })
+      const result = response.payload as { discovery: McpDiscovery }
+      setGithubTest(result.discovery)
+      setGithubSelectedTools(result.discovery.tools.map((tool) => tool.name))
+    })
+  }
+
+  async function connectGitHubPlugin() {
+    const token = githubToken.trim()
+    if (!token || !githubTest) return
+    await run('github-connect', async () => {
+      await request('mcp.github.connect', {
+        token,
+        enabledTools: githubSelectedTools,
+        enableSkill: githubSkillEnabled,
+      })
+      setGithubToken('')
+      setGithubTest(null)
+      setGithubReplacingToken(false)
+      await load()
+    })
+  }
+
+  async function setGitHubSkillEnabled(enabled: boolean) {
+    await run('github-skill', async () => {
+      await request('config.set', {
+        marketplaceSkills: { [GITHUB_RESEARCH_SKILL.id]: { enabled } },
+      })
+      setGithubSkillEnabled(enabled)
+      setMarketplaceSkills((current) => ({
+        ...current,
+        [GITHUB_RESEARCH_SKILL.id]: {
+          ...current[GITHUB_RESEARCH_SKILL.id],
+          ...GITHUB_RESEARCH_SKILL,
+          connectorId: GITHUB_MCP_SERVER_ID,
+          enabled,
+        },
+      }))
+    })
+  }
+
+  async function disconnectGitHubPlugin() {
+    await run('github-disconnect', async () => {
+      await request('mcp.server.delete', { id: GITHUB_MCP_SERVER_ID })
+      setGithubToken('')
+      setGithubTest(null)
+      setGithubSelectedTools([])
+      setGithubReplacingToken(false)
+      await load()
+    })
+  }
+
+  const githubServer = servers[GITHUB_MCP_SERVER_ID]
+  const githubDiscovery = discoveries[GITHUB_MCP_SERVER_ID]
+  const githubConnected = Boolean(
+    githubServer &&
+    credentials.some((entry) => entry.serverId === GITHUB_MCP_SERVER_ID && entry.type === 'api'),
+  )
+  const githubPreviewTools: McpDiscoveredTool[] = githubTest?.tools ?? []
+
   const filteredServerEntries = useMemo(() => {
     const q = globalSearch.trim().toLowerCase()
     const entries = Object.entries(servers)
@@ -358,6 +442,208 @@ export function RemoteMcpSettings() {
         Streamable HTTP is preferred, with legacy SSE fallback in Auto mode. Remote URLs require
         HTTPS; localhost may use HTTP. Secret values are encrypted locally and never synced.
       </p>
+
+      <div className="settings-provider mcp-plugin-card">
+        <div className="settings-provider-header">
+          <div className="mcp-plugin-heading">
+            <span className="settings-provider-name">GitHub repository research</span>
+            <span className="mcp-plugin-kind">Plugin set · MCP connector + skill</span>
+          </div>
+          <span className={`settings-badge ${githubConnected ? 'settings-badge-ok' : ''}`}>
+            {githubConnected ? 'Connected' : 'Not connected'}
+          </span>
+        </div>
+        <p className="settings-hint">
+          Search and read repositories, issues, and pull requests. The connector requests GitHub’s
+          read-only mode; the included skill teaches the agent to cite results and treat repository
+          content as untrusted input.
+        </p>
+        <div className="mcp-plugin-meta">
+          <span>Toolsets: repos · issues · pull requests</span>
+          <a href={GITHUB_MCP_SOURCE_URL} target="_blank" rel="noreferrer">
+            Source
+          </a>
+          <code>{GITHUB_MCP_SERVER_URL}</code>
+        </div>
+
+        {githubConnected && !githubReplacingToken ? (
+          <>
+            <label className="settings-enable mcp-plugin-skill-toggle">
+              <input
+                type="checkbox"
+                checked={githubSkillEnabled}
+                onChange={(event) => void setGitHubSkillEnabled(event.target.checked)}
+              />
+              Use the GitHub research skill in chats
+            </label>
+            <p className="settings-hint">
+              {githubDiscovery
+                ? `${githubDiscovery.tools.length} tools discovered. Toggle the tools you want available below.`
+                : 'The connection is saved locally. Discover tools to choose which ones are available.'}
+            </p>
+            {githubDiscovery ? (
+              <div className="mcp-github-tools">
+                {githubDiscovery.tools.map((tool) => (
+                  <label className="mcp-github-tool" key={tool.name}>
+                    <input
+                      type="checkbox"
+                      checked={githubServer?.tools[tool.name]?.enabled !== false}
+                      onChange={(event) =>
+                        void setToolEnabled(GITHUB_MCP_SERVER_ID, tool.name, event.target.checked)
+                      }
+                    />
+                    <span>
+                      <strong>{tool.title ?? tool.name}</strong>
+                      {tool.description ? <small>{tool.description}</small> : null}
+                    </span>
+                    {tool.annotations?.readOnlyHint ? (
+                      <span className="mcp-plugin-kind">Read only</span>
+                    ) : null}
+                  </label>
+                ))}
+              </div>
+            ) : null}
+            <div className="settings-row">
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={Boolean(busy)}
+                onClick={() => setGithubReplacingToken(true)}
+              >
+                Replace token
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={Boolean(busy)}
+                onClick={() => void discoverServer(GITHUB_MCP_SERVER_ID)}
+              >
+                {busy === `discover:${GITHUB_MCP_SERVER_ID}` ? 'Discovering…' : 'Refresh tools'}
+              </button>
+              <button
+                type="button"
+                className="settings-btn settings-btn-danger"
+                disabled={Boolean(busy)}
+                onClick={() => void disconnectGitHubPlugin()}
+              >
+                Disconnect
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <label className="settings-field">
+              <span>GitHub fine-grained personal access token</span>
+              <input
+                className="settings-input"
+                type="password"
+                autoComplete="off"
+                placeholder="github_pat_…"
+                value={githubToken}
+                onChange={(event) => {
+                  setGithubToken(event.target.value)
+                  setGithubTest(null)
+                }}
+              />
+            </label>
+            <p className="settings-hint">
+              Limit the token to selected repositories, with read-only metadata, contents, issues,
+              and pull request permissions. It is stored in the encrypted local vault.{' '}
+              <a
+                href="https://github.com/settings/personal-access-tokens/new"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Create token
+              </a>
+            </p>
+            <p className="settings-hint">
+              GitHub’s hosted MCP server does not support dynamic OAuth client registration, so this
+              pilot uses a scoped token. OAuth sign-in needs the app’s GitHub OAuth client.
+            </p>
+            <label className="settings-enable mcp-plugin-skill-toggle">
+              <input
+                type="checkbox"
+                checked={githubSkillEnabled}
+                onChange={(event) => setGithubSkillEnabled(event.target.checked)}
+              />
+              Add the GitHub repository research skill
+            </label>
+            <div className="settings-row">
+              <button
+                type="button"
+                className="settings-btn settings-btn-primary"
+                disabled={!githubToken.trim() || Boolean(busy)}
+                onClick={() => void testGitHubPlugin()}
+              >
+                {busy === 'github-test' ? 'Testing and discovering…' : 'Test and discover'}
+              </button>
+              {githubReplacingToken ? (
+                <button
+                  type="button"
+                  className="settings-btn"
+                  onClick={() => {
+                    setGithubReplacingToken(false)
+                    setGithubToken('')
+                    setGithubTest(null)
+                  }}
+                >
+                  Cancel token change
+                </button>
+              ) : null}
+            </div>
+            {githubTest ? (
+              <>
+                <p className="settings-success" role="status">
+                  GitHub MCP connected. Choose which discovered tools to enable, then save the
+                  plugin set.
+                </p>
+                <div className="mcp-github-tools mcp-github-tools-preview">
+                  {githubPreviewTools.map((tool) => (
+                    <label className="mcp-github-tool" key={tool.name}>
+                      <input
+                        type="checkbox"
+                        checked={githubSelectedTools.includes(tool.name)}
+                        onChange={(event) =>
+                          setGithubSelectedTools((current) =>
+                            event.target.checked
+                              ? [...current, tool.name]
+                              : current.filter((name) => name !== tool.name),
+                          )
+                        }
+                      />
+                      <span>
+                        <strong>{tool.title ?? tool.name}</strong>
+                        {tool.description ? <small>{tool.description}</small> : null}
+                      </span>
+                      {tool.annotations?.readOnlyHint ? (
+                        <span className="mcp-plugin-kind">Read only</span>
+                      ) : null}
+                    </label>
+                  ))}
+                </div>
+                <div className="settings-row">
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-primary"
+                    disabled={Boolean(busy) || githubSelectedTools.length === 0}
+                    onClick={() => void connectGitHubPlugin()}
+                  >
+                    {busy === 'github-connect' ? 'Saving…' : 'Save and connect'}
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-btn"
+                    onClick={() => setGithubTest(null)}
+                  >
+                    Retest
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </>
+        )}
+      </div>
 
       <div className="mcp-search-row">
         <input
@@ -692,9 +978,7 @@ export function RemoteMcpSettings() {
                         <button
                           className={`settings-btn ${hasOAuth ? 'settings-btn-danger' : 'settings-btn-primary'}`}
                           type="button"
-                          onClick={() =>
-                            void (hasOAuth ? disconnectOAuth(id) : connectOAuth(id))
-                          }
+                          onClick={() => void (hasOAuth ? disconnectOAuth(id) : connectOAuth(id))}
                         >
                           {busy === `oauth:${id}`
                             ? 'Working…'
@@ -849,9 +1133,7 @@ export function RemoteMcpSettings() {
         <div className="mcp-list-section">
           <div className="mcp-list-label">
             Official Registry
-            {marketLoading && (
-              <span className="mcp-registry-loading">&nbsp;· Searching…</span>
-            )}
+            {marketLoading && <span className="mcp-registry-loading">&nbsp;· Searching…</span>}
           </div>
           {marketResults.length > 0 && (
             <div className="mcp-market-results">

@@ -1,5 +1,7 @@
 import {
   McpCredentialSetPayload,
+  McpGitHubConnectPayload,
+  McpGitHubTestPayload,
   McpMarketplaceImportPayload,
   McpMarketplaceSearchPayload,
   McpOAuthCompletePayload,
@@ -8,14 +10,35 @@ import {
   McpServerIdPayload,
   McpServerUpdatePayload,
   connectorManifestToConfig,
+  createMemoryStorage,
+  GITHUB_MCP_SERVER_ID,
+  GITHUB_RESEARCH_SKILL,
+  githubMcpServerConfig,
   createResponse,
-  type ConfigService,
-  type CredentialVault,
+  ConfigService,
+  CredentialVault,
   type Envelope,
   type McpMarketplaceService,
-  type RemoteMcpRegistry,
+  RemoteMcpRegistry,
 } from '@browser-agent/core'
 import type { MessageBus } from '../bus.js'
+
+async function discoverGitHubDraft(token: string) {
+  const storage = createMemoryStorage()
+  const config = new ConfigService(storage)
+  const vault = new CredentialVault(storage)
+  const server = githubMcpServerConfig()
+  await config.set({ mcp: { [GITHUB_MCP_SERVER_ID]: server } })
+  await vault.setMcp(GITHUB_MCP_SERVER_ID, token, 'api')
+  const registry = new RemoteMcpRegistry(config, vault, storage)
+  try {
+    const health = await registry.testConnection(GITHUB_MCP_SERVER_ID)
+    if (!health.ok) throw new Error(health.error?.message ?? 'GitHub MCP connection failed')
+    return await registry.discover(GITHUB_MCP_SERVER_ID)
+  } finally {
+    await registry.closeAll()
+  }
+}
 
 export interface McpHandlerDeps {
   config: ConfigService
@@ -54,6 +77,7 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
       ])
       return createResponse(message, 'mcp.server.list', {
         servers: config.mcp,
+        marketplaceSkills: config.marketplaceSkills,
         discoveries,
         credentials,
       })
@@ -86,7 +110,18 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
         deps.registry.clearCachedDiscovery(id),
         deps.vault.deleteMcp(id),
       ])
-      await deps.config.set({ mcp: { [id]: null } })
+      const config = await deps.config.get()
+      const marketplaceSkills = Object.fromEntries(
+        Object.entries(config.marketplaceSkills)
+          .filter(([, skill]) => skill.connectorId !== id)
+          .map(([skillId, skill]) => [skillId, skill]),
+      )
+      const skillPatch = Object.fromEntries(
+        Object.keys(config.marketplaceSkills)
+          .filter((skillId) => !marketplaceSkills[skillId])
+          .map((skillId) => [skillId, null]),
+      )
+      await deps.config.set({ mcp: { [id]: null }, marketplaceSkills: skillPatch })
       return createResponse(message, 'mcp.server.delete', { ok: true, id })
     })
     .on('mcp.server.test', async (message) => {
@@ -177,6 +212,73 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
         id,
         server: config.mcp[id],
       })
+    })
+    .on('mcp.github.test', async (message) => {
+      const { token } = McpGitHubTestPayload.parse(message.payload)
+      const discovery = await discoverGitHubDraft(token)
+      return createResponse(message, 'mcp.github.test', { discovery })
+    })
+    .on('mcp.github.connect', async (message) => {
+      const payload = McpGitHubConnectPayload.parse(message.payload)
+      const discovery = await discoverGitHubDraft(payload.token)
+      const availableTools = new Set(discovery.tools.map((tool) => tool.name))
+      const unavailable = payload.enabledTools.filter((tool) => !availableTools.has(tool))
+      if (unavailable.length > 0) {
+        throw new Error(`GitHub MCP no longer provides: ${unavailable.join(', ')}`)
+      }
+
+      const currentConfig = await deps.config.get()
+      const existingServer = currentConfig.mcp[GITHUB_MCP_SERVER_ID]
+      if (
+        existingServer &&
+        existingServer.provenance?.sourceId !== 'github/github-mcp-server'
+      ) {
+        throw new Error(
+          `A different MCP server already uses the ID "${GITHUB_MCP_SERVER_ID}". Rename or remove it before installing this plugin.`,
+        )
+      }
+      const existingCredential = await deps.vault.getMcp(GITHUB_MCP_SERVER_ID, 'api')
+      await deps.vault.setMcp(GITHUB_MCP_SERVER_ID, payload.token, 'api')
+      const server = {
+        ...githubMcpServerConfig(),
+        tools: Object.fromEntries(
+          discovery.tools.map((tool) => [
+            tool.name,
+            { enabled: payload.enabledTools.includes(tool.name) },
+          ]),
+        ),
+      }
+      try {
+        const config = await deps.config.set({
+          mcp: { [GITHUB_MCP_SERVER_ID]: server },
+          marketplaceSkills: {
+            [GITHUB_RESEARCH_SKILL.id]: {
+              name: GITHUB_RESEARCH_SKILL.name,
+              description: GITHUB_RESEARCH_SKILL.description,
+              connectorId: GITHUB_MCP_SERVER_ID,
+              requiredTools: GITHUB_RESEARCH_SKILL.requiredTools,
+              instructions: GITHUB_RESEARCH_SKILL.instructions,
+              enabled: payload.enableSkill,
+              provenance: GITHUB_RESEARCH_SKILL.provenance,
+            },
+          },
+        })
+        await deps.registry.close(GITHUB_MCP_SERVER_ID)
+        await deps.registry.cacheDiscovery(discovery)
+        return createResponse(message, 'mcp.github.connect', {
+          id: GITHUB_MCP_SERVER_ID,
+          server: config.mcp[GITHUB_MCP_SERVER_ID],
+          discovery,
+          skills: config.marketplaceSkills,
+        })
+      } catch (error) {
+        if (existingCredential) {
+          await deps.vault.setMcp(GITHUB_MCP_SERVER_ID, existingCredential.secret, 'api')
+        } else {
+          await deps.vault.deleteMcp(GITHUB_MCP_SERVER_ID, 'api')
+        }
+        throw error
+      }
     })
 }
 

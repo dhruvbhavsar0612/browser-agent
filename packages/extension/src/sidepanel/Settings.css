@@ -1268,3 +1268,104 @@
     font-size: 11px;
   }
 }
+
+.mcp-plugin-card {
+  gap: 12px;
+  padding: 18px;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 55%),
+    var(--surface);
+}
+
+.mcp-plugin-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mcp-plugin-kind {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.mcp-plugin-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.mcp-plugin-meta code {
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-plugin-skill-toggle {
+  width: fit-content;
+  padding: 8px 0;
+}
+
+.mcp-github-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+.mcp-github-tool {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mcp-github-tool:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.mcp-github-tool input {
+  flex: none;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.mcp-github-tool > span:nth-child(2) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+
+.mcp-github-tool strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mcp-github-tool small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.mcp-github-tools-preview {
+  max-height: 360px;
+}

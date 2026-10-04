@@ -155,6 +155,24 @@ export const McpServerConfig = z
   .strict()
 export type McpServerConfig = z.infer<typeof McpServerConfig>
 
+export const MarketplaceSkillConfig = z.object({
+  name: z.string().min(1).max(100),
+  description: z.string().max(500).default(''),
+  connectorId: z.string().min(1),
+  requiredTools: z.array(z.string().min(1)).default([]),
+  instructions: z.string().min(1).max(20_000),
+  enabled: z.boolean().default(true),
+  provenance: z
+    .object({
+      provider: z.enum(['official-mcp', 'smithery', 'glama', 'manual']),
+      sourceUrl: z.string().url().optional(),
+      sourceId: z.string().optional(),
+      version: z.string().optional(),
+    })
+    .optional(),
+})
+export type MarketplaceSkillConfig = z.infer<typeof MarketplaceSkillConfig>
+
 export const CompactionConfig = z.object({
   fallbackContextTokens: z.number().int().min(8_192).default(32_768),
   threshold: z.number().min(0.7).max(0.75).default(0.72),
@@ -172,6 +190,7 @@ export const AppConfig = z
     agent: z.record(z.string(), AgentConfig).default({}),
     permission: PermissionConfig.default({ '*': 'ask' }),
     mcp: z.record(z.string(), McpServerConfig).default({}),
+    marketplaceSkills: z.record(z.string(), MarketplaceSkillConfig).default({}),
     compaction: CompactionConfig.default({
       fallbackContextTokens: 32_768,
       threshold: 0.72,
@@ -216,12 +235,16 @@ export type McpServerConfigPatch = Partial<Omit<McpServerConfig, 'tools'>> & {
   tools?: Record<string, Partial<McpToolConfig>>
 }
 
-export type AppConfigPatch = Omit<Partial<AppConfig>, 'model' | 'provider' | 'mcp'> & {
+export type AppConfigPatch = Omit<
+  Partial<AppConfig>,
+  'model' | 'provider' | 'mcp' | 'marketplaceSkills'
+> & {
   /** null explicitly clears the default across JSON/chrome messaging boundaries. */
   model?: string | null
   provider?: Record<string, ProviderConfigPatch>
   /** A null server removes it. Other entries merge to preserve per-tool choices. */
   mcp?: Record<string, McpServerConfigPatch | null>
+  marketplaceSkills?: Record<string, Partial<MarketplaceSkillConfig> | null>
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -345,6 +368,7 @@ Restrictions:
   },
   permission: { '*': 'ask' },
   mcp: {},
+  marketplaceSkills: {},
   compaction: {
     fallbackContextTokens: 32_768,
     threshold: 0.72,
@@ -430,7 +454,23 @@ export function mergeConfig(base: AppConfig, override: AppConfigPatch): AppConfi
     provider: mergeProviders(base.provider, override.provider),
     agent: { ...base.agent, ...override.agent },
     mcp: mergeMcp(base.mcp, override.mcp),
+    marketplaceSkills: mergeMarketplaceSkills(base.marketplaceSkills, override.marketplaceSkills),
     compaction: { ...base.compaction, ...override.compaction },
     permission: override.permission ?? base.permission,
   })
+}
+
+function mergeMarketplaceSkills(
+  base: AppConfig['marketplaceSkills'],
+  patch: AppConfigPatch['marketplaceSkills'],
+): AppConfig['marketplaceSkills'] {
+  const merged = { ...base }
+  for (const [skillId, skillPatch] of Object.entries(patch ?? {})) {
+    if (skillPatch === null) {
+      delete merged[skillId]
+      continue
+    }
+    merged[skillId] = MarketplaceSkillConfig.parse({ ...merged[skillId], ...skillPatch })
+  }
+  return merged
 }

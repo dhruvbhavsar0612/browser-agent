@@ -45,6 +45,8 @@ export const MessageType = z.enum([
   'mcp.resources.read',
   'mcp.marketplace.search',
   'mcp.marketplace.import',
+  'mcp.github.test',
+  'mcp.github.connect',
   'agent.prompt',
   'agent.stop',
   'permission.reply',

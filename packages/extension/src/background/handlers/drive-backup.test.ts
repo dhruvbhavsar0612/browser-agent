@@ -23,6 +23,7 @@ describe('Google Drive chat backup handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getAuthToken.mockResolvedValue({ token: 'access-token' })
+    removeCachedAuthToken.mockResolvedValue(undefined)
     exportBackup.mockResolvedValue(backup)
     importBackup.mockResolvedValue({ importedSessions: 2, skippedSessions: 1 })
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -126,5 +127,14 @@ describe('Google Drive chat backup handlers', () => {
       'Google Drive backup is not configured in this build',
     )
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('clears an expired Google token and asks the user to reconnect after a 401', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('expired', { status: 401 }))
+    await expect(dispatch('drive-backup.connect')).rejects.toThrow(
+      'Google Drive access expired or was revoked. Reconnect Google Drive to continue.',
+    )
+    expect(removeCachedAuthToken).toHaveBeenCalledWith({ token: 'access-token' })
+    expect(storageRemove).toHaveBeenCalledWith('browser-agent.drive-backup-connected')
   })
 })

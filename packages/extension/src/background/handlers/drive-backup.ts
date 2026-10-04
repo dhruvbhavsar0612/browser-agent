@@ -29,6 +29,13 @@ async function driveRequest<T>(token: string, url: string, init: RequestInit = {
   })
   if (!response.ok) {
     const detail = await response.text()
+    if (response.status === 401) {
+      await chrome.identity.removeCachedAuthToken({ token }).catch(() => undefined)
+      await chrome.storage.local.remove(CONNECTED_KEY)
+      throw new Error(
+        'Google Drive access expired or was revoked. Reconnect Google Drive to continue.',
+      )
+    }
     throw new Error(`Google Drive returned ${response.status}${detail ? `: ${detail}` : ''}`)
   }
   if (response.status === 204) return undefined as T

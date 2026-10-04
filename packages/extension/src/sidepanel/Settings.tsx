@@ -876,7 +876,9 @@ export function SettingsView() {
         setDriveBackupMessage('Google Drive disconnected from this extension.')
       }
     } catch (err) {
-      setDriveBackupMessage(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (message.includes('Reconnect Google Drive')) setDriveBackupConnected(false)
+      setDriveBackupMessage(message)
     } finally {
       setDriveBackupBusy(false)
     }

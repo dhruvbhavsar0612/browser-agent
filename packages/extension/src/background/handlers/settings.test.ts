@@ -79,6 +79,50 @@ describe('settings handlers', () => {
     expect(JSON.stringify(listRes.payload)).not.toContain('sk-test')
   })
 
+  it('keeps a custom provider draft staged until its connection test succeeds and save re-tests it', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/models')) {
+        expect(new Headers(init?.headers).get('X-Tenant')).toBe('team-7')
+        return Response.json({
+          object: 'list',
+          data: [{ id: 'team-model', object: 'model', owned_by: 'team' }],
+        })
+      }
+      return Response.json(getBundledSnapshot())
+    })
+    generateTextMock.mockResolvedValue({ text: 'connected' } as never)
+    const draft = {
+      providerId: 'team-api',
+      name: 'Team API',
+      api: 'https://provider.example/v1',
+      secret: 'draft-secret',
+      headers: { 'X-Tenant': 'team-7' },
+    }
+
+    const tested = await dispatchSettingsMessage(bus, createRequest('provider.test', draft))
+    expect(tested.type).toBe('provider.test')
+    expect(
+      (tested.payload as { provider: { name: string; models: { id: string }[] } }).provider,
+    ).toMatchObject({ name: 'Team API', models: [{ id: 'team-model' }] })
+    expect((await config.get()).provider['team-api']).toBeUndefined()
+    expect(await vault.get('team-api')).toBeUndefined()
+    expect(JSON.stringify(tested.payload)).not.toContain('draft-secret')
+
+    const connected = await dispatchSettingsMessage(bus, createRequest('provider.connect', draft))
+    expect(connected.type).toBe('provider.connect')
+    expect((await config.get()).provider['team-api']).toMatchObject({
+      enabled: true,
+      name: 'Team API',
+      api: 'https://provider.example/v1',
+      options: { headers: { 'X-Tenant': 'team-7' } },
+      models: { 'team-model': { enabled: false } },
+    })
+    expect((await vault.get('team-api'))?.secret).toBe('draft-secret')
+    expect(JSON.stringify(connected.payload)).not.toContain('draft-secret')
+    expect(generateTextMock).toHaveBeenCalledTimes(2)
+    fetchSpy.mockRestore()
+  })
+
   it('deletes and clears vault entries', async () => {
     await dispatchSettingsMessage(
       bus,
@@ -205,9 +249,9 @@ describe('settings handlers', () => {
     )
     expect(discovered.type).toBe('models.discover')
     expect(
-      (discovered.payload as { provider: { id: string; models: { id: string }[] } }).provider.models.map(
-        (model) => model.id,
-      ),
+      (
+        discovered.payload as { provider: { id: string; models: { id: string }[] } }
+      ).provider.models.map((model) => model.id),
     ).toEqual(['kimi-k3'])
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://opencode.ai/zen/go/v1/models',
@@ -236,9 +280,8 @@ describe('settings handlers', () => {
     })
 
     const listed = await dispatchSettingsMessage(bus, createRequest('models.list'))
-    const providers = (
-      listed.payload as { providers: { id: string; models: { id: string }[] }[] }
-    ).providers
+    const providers = (listed.payload as { providers: { id: string; models: { id: string }[] }[] })
+      .providers
     expect(providers.map((provider) => provider.id)).toEqual(['openai-compatible'])
     expect(providers[0]?.models.map((model) => model.id).sort()).toEqual([
       'minimax-m2.5',

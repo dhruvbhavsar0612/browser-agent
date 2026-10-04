@@ -27,6 +27,9 @@ describe('RemoteMcpSettings', () => {
     expect(html).toContain('Permission review')
     expect(html).toContain('Choose only the repositories this connection should access')
     expect(html).toContain('read-only repository permissions')
+    expect(html.indexOf('Permission review')).toBeLessThan(
+      html.indexOf('GitHub fine-grained personal access token'),
+    )
     expect(html).toContain('Test and discover')
     expect(html).not.toContain('Save and connect')
   })

@@ -532,20 +532,6 @@ export function RemoteMcpSettings() {
           </>
         ) : (
           <>
-            <label className="settings-field">
-              <span>GitHub fine-grained personal access token</span>
-              <input
-                className="settings-input"
-                type="password"
-                autoComplete="off"
-                placeholder="github_pat_…"
-                value={githubToken}
-                onChange={(event) => {
-                  setGithubToken(event.target.value)
-                  setGithubTest(null)
-                }}
-              />
-            </label>
             <div className="settings-provider mcp-permission-review">
               <strong>Permission review</strong>
               <ul>
@@ -564,6 +550,20 @@ export function RemoteMcpSettings() {
                 local vault and never syncs it.
               </p>
             </div>
+            <label className="settings-field">
+              <span>GitHub fine-grained personal access token</span>
+              <input
+                className="settings-input"
+                type="password"
+                autoComplete="off"
+                placeholder="github_pat_…"
+                value={githubToken}
+                onChange={(event) => {
+                  setGithubToken(event.target.value)
+                  setGithubTest(null)
+                }}
+              />
+            </label>
             <p className="settings-hint">
               Create a fine-grained personal access token with repository-only access.{' '}
               <a

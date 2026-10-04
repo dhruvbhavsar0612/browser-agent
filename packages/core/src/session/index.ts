@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { z } from 'zod'
 
 export interface SessionRecord {
   id: string
@@ -54,6 +55,177 @@ export interface CompactionRecord {
   createdAt: number
 }
 
+export const SessionBackupBundleSchema = z
+  .object({
+    format: z.literal('browser-agent-chat-backup'),
+    formatVersion: z.literal(1),
+    exportedAt: z.string().datetime(),
+    sessions: z
+      .array(
+        z.object({
+          session: z.object({
+            id: z.string().min(1),
+            title: z.string(),
+            agent: z.string(),
+            model: z.string().optional(),
+            createdAt: z.number().finite(),
+            updatedAt: z.number().finite(),
+          }),
+          messages: z.array(
+            z.object({
+              id: z.string().min(1),
+              sessionId: z.string().min(1),
+              role: z.enum(['user', 'assistant', 'system', 'tool']),
+              createdAt: z.number().finite(),
+              parts: z.array(
+                z.object({
+                  id: z.string().min(1),
+                  messageId: z.string().min(1),
+                  type: z.enum(['text', 'tool-call', 'tool-result', 'reasoning']),
+                  content: z.unknown(),
+                  createdAt: z.number().finite(),
+                  order: z.number().int().optional(),
+                }),
+              ),
+            }),
+          ),
+          permissions: z.array(
+            z.object({
+              id: z.string().min(1),
+              sessionId: z.string().min(1),
+              permission: z.string(),
+              pattern: z.string(),
+              action: z.enum(['allow', 'deny']),
+              createdAt: z.number().finite(),
+            }),
+          ),
+          compactions: z.array(
+            z.object({
+              id: z.string().min(1),
+              sessionId: z.string().min(1),
+              epoch: z.number().int().positive(),
+              summary: z.string(),
+              compactedThroughMessageId: z.string(),
+              sourceModel: z.string().optional(),
+              estimatedTokensBefore: z.number().finite(),
+              estimatedTokensAfter: z.number().finite(),
+              createdAt: z.number().finite(),
+            }),
+          ),
+        }),
+      )
+      .max(20_000),
+  })
+  .strict()
+  .superRefine((bundle, ctx) => {
+    const sessionIds = new Set<string>()
+    const messageIdsInBundle = new Set<string>()
+    const partIdsInBundle = new Set<string>()
+    const permissionIdsInBundle = new Set<string>()
+    const compactionIdsInBundle = new Set<string>()
+    for (const [sessionIndex, item] of bundle.sessions.entries()) {
+      if (sessionIds.has(item.session.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['sessions', sessionIndex],
+          message: 'Duplicate session ID',
+        })
+      }
+      sessionIds.add(item.session.id)
+      const messageIds = new Set(item.messages.map((message) => message.id))
+      for (const [messageIndex, message] of item.messages.entries()) {
+        if (messageIdsInBundle.has(message.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'messages', messageIndex, 'id'],
+            message: 'Duplicate message ID',
+          })
+        }
+        messageIdsInBundle.add(message.id)
+        if (message.sessionId !== item.session.id) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'messages', messageIndex],
+            message: 'Message session ID does not match its parent',
+          })
+        }
+        for (const [partIndex, part] of message.parts.entries()) {
+          if (partIdsInBundle.has(part.id)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['sessions', sessionIndex, 'messages', messageIndex, 'parts', partIndex, 'id'],
+              message: 'Duplicate part ID',
+            })
+          }
+          partIdsInBundle.add(part.id)
+          if (!Object.hasOwn(part, 'content')) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['sessions', sessionIndex, 'messages', messageIndex, 'parts', partIndex],
+              message: 'Part content is missing',
+            })
+          }
+          if (part.messageId !== message.id) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['sessions', sessionIndex, 'messages', messageIndex, 'parts', partIndex],
+              message: 'Part message ID does not match its parent',
+            })
+          }
+        }
+      }
+      for (const [recordIndex, record] of [...item.permissions, ...item.compactions].entries()) {
+        if (record.sessionId !== item.session.id) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'records', recordIndex],
+            message: 'Record session ID does not match its parent',
+          })
+        }
+      }
+      for (const [recordIndex, permission] of item.permissions.entries()) {
+        if (permissionIdsInBundle.has(permission.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'permissions', recordIndex, 'id'],
+            message: 'Duplicate permission ID',
+          })
+        }
+        permissionIdsInBundle.add(permission.id)
+      }
+      for (const [recordIndex, record] of item.compactions.entries()) {
+        if (compactionIdsInBundle.has(record.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'compactions', recordIndex, 'id'],
+            message: 'Duplicate compaction ID',
+          })
+        }
+        compactionIdsInBundle.add(record.id)
+        if (!messageIds.has(record.compactedThroughMessageId)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sessions', sessionIndex, 'compactions', recordIndex],
+            message: 'Compaction references a missing message',
+          })
+        }
+      }
+    }
+  })
+
+export interface SessionBackupBundle {
+  format: 'browser-agent-chat-backup'
+  formatVersion: 1
+  exportedAt: string
+  sessions: Array<{
+    session: SessionRecord
+    messages: Array<MessageRecord & { parts: PartRecord[] }>
+    permissions: PermissionApprovalRecord[]
+    compactions: CompactionRecord[]
+  }>
+}
+export type SessionBackupImportResult = { importedSessions: number; skippedSessions: number }
+
 interface BrowserAgentDB extends DBSchema {
   sessions: {
     key: string
@@ -84,6 +256,7 @@ interface BrowserAgentDB extends DBSchema {
 
 const DB_NAME = 'browser-agent'
 const DB_VERSION = 2
+export const SESSION_CHANGE_CHANNEL = 'browser-agent:sessions'
 
 async function openDatabase(): Promise<IDBPDatabase<BrowserAgentDB>> {
   return openDB<BrowserAgentDB>(DB_NAME, DB_VERSION, {
@@ -131,6 +304,8 @@ export interface SessionStore {
   getLatestCompaction(sessionId: string): Promise<CompactionRecord | null>
   listCompactions(sessionId: string): Promise<CompactionRecord[]>
   deleteSession(id: string): Promise<void>
+  exportBackup(): Promise<SessionBackupBundle>
+  importBackup(input: unknown): Promise<SessionBackupImportResult>
 }
 
 export class IndexedDbSessionStore implements SessionStore {
@@ -304,6 +479,90 @@ export class IndexedDbSessionStore implements SessionStore {
     }
     await tx.done
   }
+
+  async exportBackup(): Promise<SessionBackupBundle> {
+    const db = await this.db()
+    const sessions = await db.getAll('sessions')
+    const records = await Promise.all(
+      sessions.map(async (session) => {
+        const messages = await db.getAllFromIndex('messages', 'by-session', session.id)
+        const [permissions, compactions] = await Promise.all([
+          db.getAllFromIndex('permissions', 'by-session', session.id),
+          db.getAllFromIndex('compactions', 'by-session', session.id),
+        ])
+        const withParts = await Promise.all(
+          messages.map(async (message) => ({
+            ...message,
+            parts: await db.getAllFromIndex('parts', 'by-message', message.id),
+          })),
+        )
+        return {
+          session,
+          messages: withParts.sort((a, b) => a.createdAt - b.createdAt),
+          permissions,
+          compactions: compactions.sort((a, b) => a.epoch - b.epoch),
+        }
+      }),
+    )
+    return {
+      format: 'browser-agent-chat-backup',
+      formatVersion: 1,
+      exportedAt: new Date().toISOString(),
+      sessions: records.sort((a, b) => a.session.createdAt - b.session.createdAt),
+    }
+  }
+
+  async importBackup(input: unknown): Promise<SessionBackupImportResult> {
+    const backup = SessionBackupBundleSchema.parse(input) as SessionBackupBundle
+    const db = await this.db()
+    const existingSessionIds = new Set((await db.getAllKeys('sessions')).map(String))
+    const candidates = backup.sessions.filter((item) => !existingSessionIds.has(item.session.id))
+    for (const item of candidates) {
+      for (const message of item.messages) {
+        if (await db.get('messages', message.id)) {
+          throw new Error(`Backup message ID conflicts with existing data: ${message.id}`)
+        }
+        for (const part of message.parts) {
+          if (await db.get('parts', part.id)) {
+            throw new Error(`Backup part ID conflicts with existing data: ${part.id}`)
+          }
+        }
+      }
+      for (const permission of item.permissions) {
+        if (await db.get('permissions', permission.id)) {
+          throw new Error(`Backup permission ID conflicts with existing data: ${permission.id}`)
+        }
+      }
+      for (const compaction of item.compactions) {
+        if (await db.get('compactions', compaction.id)) {
+          throw new Error(`Backup compaction ID conflicts with existing data: ${compaction.id}`)
+        }
+      }
+    }
+    let importedSessions = 0
+    let skippedSessions = 0
+    for (const item of backup.sessions) {
+      if (await db.get('sessions', item.session.id)) {
+        skippedSessions += 1
+        continue
+      }
+      const tx = db.transaction(
+        ['sessions', 'messages', 'parts', 'permissions', 'compactions'],
+        'readwrite',
+      )
+      await tx.objectStore('sessions').put(item.session)
+      for (const message of item.messages) {
+        const { parts, ...record } = message
+        await tx.objectStore('messages').put(record)
+        for (const part of parts) await tx.objectStore('parts').put(part)
+      }
+      for (const permission of item.permissions) await tx.objectStore('permissions').put(permission)
+      for (const compaction of item.compactions) await tx.objectStore('compactions').put(compaction)
+      await tx.done
+      importedSessions += 1
+    }
+    return { importedSessions, skippedSessions }
+  }
 }
 
 /** In-memory store for Node/unit tests */
@@ -311,6 +570,7 @@ export class MemorySessionStore implements SessionStore {
   private sessions = new Map<string, SessionRecord>()
   private messages = new Map<string, MessageRecord>()
   private parts = new Map<string, PartRecord>()
+  private permissions = new Map<string, PermissionApprovalRecord>()
   private compactions = new Map<string, CompactionRecord>()
   private lastCreatedAt = 0
 
@@ -452,5 +712,72 @@ export class MemorySessionStore implements SessionStore {
     for (const [compactionId, compaction] of this.compactions) {
       if (compaction.sessionId === id) this.compactions.delete(compactionId)
     }
+    for (const [permissionId, permission] of this.permissions) {
+      if (permission.sessionId === id) this.permissions.delete(permissionId)
+    }
+  }
+
+  async exportBackup(): Promise<SessionBackupBundle> {
+    const sessions = [...this.sessions.values()]
+    return {
+      format: 'browser-agent-chat-backup',
+      formatVersion: 1,
+      exportedAt: new Date().toISOString(),
+      sessions: await Promise.all(
+        sessions.map(async (session) => ({
+          session,
+          messages: await this.getTranscript(session.id),
+          permissions: [...this.permissions.values()].filter(
+            (permission) => permission.sessionId === session.id,
+          ),
+          compactions: await this.listCompactions(session.id),
+        })),
+      ),
+    }
+  }
+
+  async importBackup(input: unknown): Promise<SessionBackupImportResult> {
+    const backup = SessionBackupBundleSchema.parse(input) as SessionBackupBundle
+    const candidates = backup.sessions.filter((item) => !this.sessions.has(item.session.id))
+    for (const item of candidates) {
+      for (const message of item.messages) {
+        if (this.messages.has(message.id)) {
+          throw new Error(`Backup message ID conflicts with existing data: ${message.id}`)
+        }
+        for (const part of message.parts) {
+          if (this.parts.has(part.id)) {
+            throw new Error(`Backup part ID conflicts with existing data: ${part.id}`)
+          }
+        }
+      }
+      for (const permission of item.permissions) {
+        if (this.permissions.has(permission.id)) {
+          throw new Error(`Backup permission ID conflicts with existing data: ${permission.id}`)
+        }
+      }
+      for (const compaction of item.compactions) {
+        if (this.compactions.has(compaction.id)) {
+          throw new Error(`Backup compaction ID conflicts with existing data: ${compaction.id}`)
+        }
+      }
+    }
+    let importedSessions = 0
+    let skippedSessions = 0
+    for (const item of backup.sessions) {
+      if (this.sessions.has(item.session.id)) {
+        skippedSessions += 1
+        continue
+      }
+      this.sessions.set(item.session.id, item.session)
+      for (const message of item.messages) {
+        const { parts, ...record } = message
+        this.messages.set(record.id, record)
+        for (const part of parts) this.parts.set(part.id, part)
+      }
+      for (const permission of item.permissions) this.permissions.set(permission.id, permission)
+      for (const compaction of item.compactions) this.compactions.set(compaction.id, compaction)
+      importedSessions += 1
+    }
+    return { importedSessions, skippedSessions }
   }
 }

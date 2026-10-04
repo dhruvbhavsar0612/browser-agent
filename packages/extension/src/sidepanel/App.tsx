@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   listVisibleAgents,
+  SESSION_CHANGE_CHANNEL,
   type AgentInfo,
   type AppConfigType,
   type ExecutionMode,
@@ -84,6 +85,12 @@ function AppContent() {
 
   useEffect(() => {
     refreshSessions()
+  }, [refreshSessions])
+
+  useEffect(() => {
+    const channel = new BroadcastChannel(SESSION_CHANGE_CHANNEL)
+    channel.addEventListener('message', refreshSessions)
+    return () => channel.close()
   }, [refreshSessions])
 
   const activeTitle =

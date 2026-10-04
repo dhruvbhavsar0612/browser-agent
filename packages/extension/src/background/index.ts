@@ -99,6 +99,18 @@ bus
     const payload = (message.payload ?? {}) as { id: string }
     return createResponse(message, 'session.get', await sessions.getTranscript(payload.id))
   })
+  .on('chat-backup.export', async (message) =>
+    createResponse(message, 'chat-backup.export', { backup: await sessions.exportBackup() }),
+  )
+  .on('chat-backup.import', async (message) => {
+    const payload = (message.payload ?? {}) as { backup?: unknown }
+    if (!payload.backup) throw new Error('Choose a Browser Agent chat backup file first')
+    return createResponse(
+      message,
+      'chat-backup.import',
+      await sessions.importBackup(payload.backup),
+    )
+  })
   .onPort('stream.demo', async (message: Envelope, port) => {
     await runDemoStream(bus, port, message)
   })

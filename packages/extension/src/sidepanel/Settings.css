@@ -1369,3 +1369,23 @@
 .mcp-github-tools-preview {
   max-height: 360px;
 }
+
+.settings-backup-panel {
+  max-width: 900px;
+  gap: 14px;
+  padding: 18px;
+}
+
+.settings-backup-import {
+  position: relative;
+  overflow: hidden;
+}
+
+.settings-backup-import input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}

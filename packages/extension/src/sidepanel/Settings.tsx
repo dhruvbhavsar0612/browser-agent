@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   SENSITIVE_DEFAULT_RULES,
+  SESSION_CHANGE_CHANNEL,
   evaluate,
   fromConfig,
   isCredentialProviderId,
@@ -50,6 +51,7 @@ const NAV_SECTIONS = [
   { id: 'defaults', label: 'Defaults' },
   { id: 'agent', label: 'Agent' },
   { id: 'mcp', label: 'MCP' },
+  { id: 'chat-backup', label: 'Chat backup' },
   { id: 'permissions', label: 'Permissions' },
 ] as const
 
@@ -111,6 +113,8 @@ function ProviderModelPreview({ provider }: { provider: ProviderInfo }) {
 export function SettingsView() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [chatBackupBusy, setChatBackupBusy] = useState(false)
+  const [chatBackupMessage, setChatBackupMessage] = useState('')
   const [vaultEntries, setVaultEntries] = useState<VaultListEntry[]>([])
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const [discovery, setDiscovery] = useState<Record<string, DiscoveryStatus>>({})
@@ -767,6 +771,57 @@ export function SettingsView() {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setSavingModel(false)
+    }
+  }
+
+  async function exportChatBackup() {
+    setChatBackupBusy(true)
+    setChatBackupMessage('')
+    try {
+      const response = await sendRequest('chat-backup.export')
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      const backup = (response.payload as { backup: unknown }).backup
+      const date = new Date().toISOString().slice(0, 10)
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `browser-agent-chats-${date}.json`
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+      setChatBackupMessage(
+        'Backup downloaded. Keep it somewhere safe; it contains your chat history.',
+      )
+    } catch (err) {
+      setChatBackupMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setChatBackupBusy(false)
+    }
+  }
+
+  async function importChatBackup(file: File, input: HTMLInputElement) {
+    setChatBackupBusy(true)
+    setChatBackupMessage('')
+    try {
+      const backup = JSON.parse(await file.text()) as unknown
+      const response = await sendRequest('chat-backup.import', { backup })
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      const result = response.payload as { importedSessions: number; skippedSessions: number }
+      setChatBackupMessage(
+        `Restored ${result.importedSessions} chats. ${result.skippedSessions} existing chats were skipped.`,
+      )
+      const channel = new BroadcastChannel(SESSION_CHANGE_CHANNEL)
+      channel.postMessage({ type: 'restored' })
+      channel.close()
+    } catch (err) {
+      setChatBackupMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      input.value = ''
+      setChatBackupBusy(false)
     }
   }
 
@@ -2104,6 +2159,50 @@ export function SettingsView() {
               </p>
             </div>
             <RemoteMcpSettings />
+          </section>
+
+          <section className="settings-section" id="chat-backup">
+            <div className="settings-section-heading">
+              <h2>Chat backup and restore</h2>
+              <p className="settings-section-desc">
+                Move chat history between installs with a portable backup. Imports merge safely:
+                existing chat IDs are skipped and never overwritten.
+              </p>
+            </div>
+            <div className="settings-provider settings-backup-panel">
+              <p className="settings-hint">
+                Backups include chat messages, tool calls, and compaction summaries. They do not
+                include API keys. The JSON file is unencrypted, so store it somewhere private.
+              </p>
+              <div className="settings-row">
+                <button
+                  type="button"
+                  className="settings-btn settings-btn-primary"
+                  disabled={chatBackupBusy}
+                  onClick={() => void exportChatBackup()}
+                >
+                  {chatBackupBusy ? 'Working…' : 'Download backup'}
+                </button>
+                <label className="settings-btn settings-backup-import">
+                  Restore from file
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    disabled={chatBackupBusy}
+                    onChange={(event) => {
+                      const input = event.currentTarget
+                      const file = input.files?.[0]
+                      if (file) void importChatBackup(file, input)
+                    }}
+                  />
+                </label>
+              </div>
+              {chatBackupMessage ? (
+                <p className="settings-hint" role="status">
+                  {chatBackupMessage}
+                </p>
+              ) : null}
+            </div>
           </section>
 
           {/* ── Permissions ───────────────────────────── */}

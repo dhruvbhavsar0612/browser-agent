@@ -18,6 +18,8 @@ export const MessageType = z.enum([
   'session.create',
   'session.update',
   'session.delete',
+  'chat-backup.export',
+  'chat-backup.import',
   'vault.set',
   'vault.list',
   'vault.delete',

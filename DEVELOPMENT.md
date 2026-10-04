@@ -44,6 +44,22 @@ the public extension key consistent across builds so reinstalling the extension 
 OAuth identity. These are build settings, not secrets to commit. Without them, portable JSON
 backup and restore remain available in Settings.
 
+### Optional GitHub sign-in for the GitHub MCP plugin
+
+Create a GitHub App and enable **Device flow** in its settings. Configure its repository
+permissions as read-only for metadata, contents, issues, and pull requests. Set the App's public
+client ID in `packages/extension/.env.local` before building:
+
+```dotenv
+VITE_GITHUB_CLIENT_ID=Iv1.your-public-client-id
+```
+
+The extension uses GitHub's device authorization flow, keeps the device and access tokens in
+background memory while the connection is being tested, and only writes the access token to the
+encrypted local vault after you choose **Save and connect**. No GitHub App client secret belongs
+in the extension. Users can continue to use a fine-grained personal access token if sign-in is not
+configured in the build.
+
 ### Pack a zip (same artifact as GitHub Releases)
 
 ```bash

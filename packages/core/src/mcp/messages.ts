@@ -48,12 +48,18 @@ export const McpMarketplaceImportPayload = z.object({
   id: McpServerId.optional(),
 })
 
-export const McpGitHubTestPayload = z.object({ token: z.string().min(1).max(512) })
-export const McpGitHubConnectPayload = z.object({
-  token: z.string().min(1).max(512),
-  enabledTools: z.array(z.string().min(1).max(128)).max(300),
-  enableSkill: z.boolean().default(true),
-})
+const McpGitHubAuthPayload = z.union([
+  z.object({ token: z.string().min(1).max(512) }),
+  z.object({ oauthRequestId: z.string().uuid() }),
+])
+export const McpGitHubTestPayload = McpGitHubAuthPayload
+export const McpGitHubConnectPayload = McpGitHubAuthPayload.and(
+  z.object({
+    enabledTools: z.array(z.string().min(1).max(128)).max(300),
+    enableSkill: z.boolean().default(true),
+  }),
+)
+export const McpGitHubOAuthRequestPayload = z.object({ requestId: z.string().uuid() })
 
 export type McpServerCreatePayload = z.infer<typeof McpServerCreatePayload>
 export type McpServerUpdatePayload = z.infer<typeof McpServerUpdatePayload>

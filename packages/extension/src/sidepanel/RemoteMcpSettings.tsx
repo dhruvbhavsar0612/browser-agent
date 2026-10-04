@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   McpDiscovery,
   McpDiscoveredTool,
@@ -19,6 +19,16 @@ import {
 import { sendRequest } from './client.js'
 
 type ServerMap = Record<string, McpServerConfigType>
+const GITHUB_OAUTH_CLIENT_ID = import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined
+
+type GitHubOAuthFlow = {
+  requestId: string
+  userCode: string
+  verificationUri: string
+  intervalSeconds: number
+  expiresAt: number
+  authorized?: boolean
+}
 
 type ServerDraft = {
   name: string
@@ -85,6 +95,8 @@ export function RemoteMcpSettings() {
   const [githubSelectedTools, setGithubSelectedTools] = useState<string[]>([])
   const [githubSkillEnabled, setGithubSkillEnabled] = useState(true)
   const [githubReplacingToken, setGithubReplacingToken] = useState(false)
+  const [githubOAuth, setGithubOAuth] = useState<GitHubOAuthFlow | null>(null)
+  const githubOAuthCancelled = useRef(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -363,16 +375,71 @@ export function RemoteMcpSettings() {
     })
   }
 
+  async function connectGitHubWithOAuth() {
+    await run('github-oauth', async () => {
+      githubOAuthCancelled.current = false
+      const response = await request('mcp.github.oauth.start')
+      const flow = response.payload as GitHubOAuthFlow & { expiresIn: number }
+      const activeFlow = {
+        ...flow,
+        expiresAt: Date.now() + flow.expiresIn * 1000,
+      }
+      setGithubOAuth(activeFlow)
+
+      while (Date.now() < activeFlow.expiresAt && !githubOAuthCancelled.current) {
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, activeFlow.intervalSeconds * 1000),
+        )
+        if (githubOAuthCancelled.current) break
+        const checked = await request('mcp.github.oauth.poll', { requestId: flow.requestId })
+        const result = checked.payload as { authorized: boolean; intervalSeconds?: number }
+        if (result.authorized) {
+          setGithubOAuth({ ...activeFlow, authorized: true })
+          await testAuthorizedGitHubOAuth(flow.requestId)
+          return
+        }
+        if (result.intervalSeconds) activeFlow.intervalSeconds = result.intervalSeconds
+      }
+
+      if (githubOAuthCancelled.current) {
+        await request('mcp.github.oauth.cancel', { requestId: flow.requestId })
+        setGithubOAuth(null)
+        return
+      }
+      await request('mcp.github.oauth.cancel', { requestId: flow.requestId })
+      setGithubOAuth(null)
+      throw new Error('GitHub sign-in code expired. Start again to get a new code.')
+    })
+  }
+
+  async function testAuthorizedGitHubOAuth(requestId: string) {
+    await run('github-test', async () => {
+      const tested = await request('mcp.github.test', { oauthRequestId: requestId })
+      const discovery = (tested.payload as { discovery: McpDiscovery }).discovery
+      setGithubTest(discovery)
+      setGithubSelectedTools(discovery.tools.map((tool) => tool.name))
+    })
+  }
+
+  async function cancelGitHubOAuth() {
+    githubOAuthCancelled.current = true
+    if (githubOAuth) {
+      await request('mcp.github.oauth.cancel', { requestId: githubOAuth.requestId }).catch(() => {})
+    }
+    setGithubOAuth(null)
+  }
+
   async function connectGitHubPlugin() {
     const token = githubToken.trim()
-    if (!token || !githubTest) return
+    if ((!token && !githubOAuth) || !githubTest) return
     await run('github-connect', async () => {
       await request('mcp.github.connect', {
-        token,
+        ...(token ? { token } : { oauthRequestId: githubOAuth?.requestId }),
         enabledTools: githubSelectedTools,
         enableSkill: githubSkillEnabled,
       })
       setGithubToken('')
+      setGithubOAuth(null)
       setGithubTest(null)
       setGithubReplacingToken(false)
       await load()
@@ -401,6 +468,7 @@ export function RemoteMcpSettings() {
     await run('github-disconnect', async () => {
       await request('mcp.server.delete', { id: GITHUB_MCP_SERVER_ID })
       setGithubToken('')
+      setGithubOAuth(null)
       setGithubTest(null)
       setGithubSelectedTools([])
       setGithubReplacingToken(false)
@@ -535,10 +603,13 @@ export function RemoteMcpSettings() {
             <div className="settings-provider mcp-permission-review">
               <strong>Permission review</strong>
               <ul>
-                <li>Choose only the repositories this connection should access.</li>
+                <li>
+                  Limit a token to intended repositories, or install the GitHub App only on the
+                  repositories it should access.
+                </li>
                 <li>
                   Grant read-only repository permissions for metadata, contents, issues, and pull
-                  requests.
+                  requests in the GitHub App or token settings.
                 </li>
                 <li>
                   The connector enables GitHub MCP read-only mode and only the tools you select
@@ -550,6 +621,56 @@ export function RemoteMcpSettings() {
                 local vault and never syncs it.
               </p>
             </div>
+            {GITHUB_OAUTH_CLIENT_ID ? (
+              <div className="mcp-github-oauth">
+                {githubOAuth ? (
+                  <div className="mcp-github-device-code" role="status" aria-live="polite">
+                    {githubOAuth.authorized ? (
+                      <>
+                        <strong>GitHub approved</strong>
+                        <small>Test the connection to discover available tools.</small>
+                        <button
+                          type="button"
+                          className="settings-btn settings-btn-primary"
+                          disabled={Boolean(busy)}
+                          onClick={() => void testAuthorizedGitHubOAuth(githubOAuth.requestId)}
+                        >
+                          {busy === 'github-test' ? 'Testing and discovering…' : 'Test connection'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span>Enter this code on GitHub</span>
+                        <strong>{githubOAuth.userCode}</strong>
+                        <a href={githubOAuth.verificationUri} target="_blank" rel="noreferrer">
+                          Open GitHub authorization
+                        </a>
+                        <small>
+                          Waiting for approval… Keep this panel open while GitHub is authorizing.
+                        </small>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      onClick={() => void cancelGitHubOAuth()}
+                    >
+                      Cancel sign-in
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-primary"
+                    disabled={Boolean(busy)}
+                    onClick={() => void connectGitHubWithOAuth()}
+                  >
+                    {busy === 'github-oauth' ? 'Starting GitHub sign-in…' : 'Continue with GitHub'}
+                  </button>
+                )}
+                <div className="mcp-github-or">or use a fine-grained token</div>
+              </div>
+            ) : null}
             <label className="settings-field">
               <span>GitHub fine-grained personal access token</span>
               <input
@@ -557,6 +678,7 @@ export function RemoteMcpSettings() {
                 type="password"
                 autoComplete="off"
                 placeholder="github_pat_…"
+                disabled={Boolean(githubOAuth)}
                 value={githubToken}
                 onChange={(event) => {
                   setGithubToken(event.target.value)
@@ -574,10 +696,13 @@ export function RemoteMcpSettings() {
                 Create token
               </a>
             </p>
-            <p className="settings-hint">
-              GitHub’s hosted MCP server does not support dynamic OAuth client registration, so this
-              pilot uses a scoped token. OAuth sign-in needs the app’s GitHub OAuth client.
-            </p>
+            {GITHUB_OAUTH_CLIENT_ID ? null : (
+              <p className="settings-hint">
+                To enable GitHub sign-in, build with a GitHub App client ID that has device flow
+                enabled. The client ID is public; no app secret is embedded. Fine-grained tokens
+                remain available for builds without that setup.
+              </p>
+            )}
             <label className="settings-enable mcp-plugin-skill-toggle">
               <input
                 type="checkbox"

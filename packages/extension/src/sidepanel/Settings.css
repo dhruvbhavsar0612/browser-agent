@@ -1388,6 +1388,52 @@
   margin: 0;
 }
 
+.mcp-github-oauth {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcp-github-device-code {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+}
+
+.mcp-github-device-code strong {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-family: var(--font-mono, monospace);
+  font-size: 22px;
+  letter-spacing: 0.1em;
+}
+
+.mcp-github-device-code small,
+.mcp-github-or {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mcp-github-or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mcp-github-or::before,
+.mcp-github-or::after {
+  height: 1px;
+  flex: 1;
+  background: var(--border);
+  content: '';
+}
+
 .settings-backup-panel {
   max-width: 900px;
   gap: 14px;

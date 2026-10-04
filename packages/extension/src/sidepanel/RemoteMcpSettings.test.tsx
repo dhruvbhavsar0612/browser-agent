@@ -25,7 +25,7 @@ describe('RemoteMcpSettings', () => {
     expect(html).toContain('GitHub repository research')
     expect(html).toContain('Plugin set · MCP connector + skill')
     expect(html).toContain('Permission review')
-    expect(html).toContain('Choose only the repositories this connection should access')
+    expect(html).toContain('Limit a token to intended repositories')
     expect(html).toContain('read-only repository permissions')
     expect(html.indexOf('Permission review')).toBeLessThan(
       html.indexOf('GitHub fine-grained personal access token'),
@@ -60,6 +60,12 @@ describe('RemoteMcpSettings', () => {
     const html = renderToStaticMarkup(<RemoteMcpSettings />)
     expect(html).toContain('HTTPS')
     expect(html).toContain('encrypted')
+  })
+
+  it('explains how to enable GitHub sign-in without embedding a client secret', () => {
+    const html = renderToStaticMarkup(<RemoteMcpSettings />)
+    expect(html).toContain('GitHub App client ID')
+    expect(html).toContain('no app secret is embedded')
   })
 
   it('Add server button is present in the search row', () => {

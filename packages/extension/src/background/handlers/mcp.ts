@@ -1,6 +1,7 @@
 import {
   McpCredentialSetPayload,
   McpGitHubConnectPayload,
+  McpGitHubOAuthRequestPayload,
   McpGitHubTestPayload,
   McpMarketplaceImportPayload,
   McpMarketplaceSearchPayload,
@@ -46,6 +47,8 @@ export interface McpHandlerDeps {
   registry: RemoteMcpRegistry
   marketplace: McpMarketplaceService
   discoverGitHubDraft?: typeof discoverGitHubDraft
+  githubOAuthClientId?: string
+  fetchImpl?: typeof fetch
 }
 
 function oauthRedirectUrl(): string {
@@ -70,6 +73,18 @@ async function launchIdentityFlow(url: string): Promise<string> {
 
 export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void {
   const discoverDraft = deps.discoverGitHubDraft ?? discoverGitHubDraft
+  const githubOAuthClientId = deps.githubOAuthClientId ?? import.meta.env.VITE_GITHUB_CLIENT_ID
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const githubDeviceFlows = new Map<
+    string,
+    { deviceCode: string; token?: string; expiresAt: number; intervalSeconds: number }
+  >()
+  const getGitHubToken = (input: { token?: string; oauthRequestId?: string }): string => {
+    if (input.token) return input.token
+    const flow = input.oauthRequestId ? githubDeviceFlows.get(input.oauthRequestId) : undefined
+    if (!flow?.token) throw new Error('Finish GitHub authorization before testing the connection')
+    return flow.token
+  }
   bus
     .on('mcp.server.list', async (message) => {
       const config = await deps.config.get()
@@ -215,14 +230,112 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
         server: config.mcp[id],
       })
     })
+    .on('mcp.github.oauth.start', async (message) => {
+      if (!githubOAuthClientId) {
+        throw new Error(
+          'GitHub sign-in is not configured in this build. Use a fine-grained token or configure a GitHub App client ID.',
+        )
+      }
+      const response = await fetchImpl('https://github.com/login/device/code', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ client_id: githubOAuthClientId }),
+      })
+      if (!response.ok) throw new Error(`GitHub device authorization returned ${response.status}`)
+      const payload = (await response.json()) as {
+        device_code?: string
+        user_code?: string
+        verification_uri?: string
+        expires_in?: number
+        interval?: number
+        error?: string
+      }
+      if (!payload.device_code || !payload.user_code || !payload.verification_uri) {
+        throw new Error(payload.error ?? 'GitHub did not return a device authorization code')
+      }
+      const requestId = crypto.randomUUID()
+      const expiresIn = Math.max(30, payload.expires_in ?? 600)
+      const intervalSeconds = Math.max(5, payload.interval ?? 5)
+      githubDeviceFlows.set(requestId, {
+        deviceCode: payload.device_code,
+        expiresAt: Date.now() + expiresIn * 1000,
+        intervalSeconds,
+      })
+      return createResponse(message, 'mcp.github.oauth.start', {
+        requestId,
+        userCode: payload.user_code,
+        verificationUri: payload.verification_uri,
+        expiresIn,
+        intervalSeconds,
+      })
+    })
+    .on('mcp.github.oauth.poll', async (message) => {
+      const { requestId } = McpGitHubOAuthRequestPayload.parse(message.payload)
+      const flow = githubDeviceFlows.get(requestId)
+      if (!flow) throw new Error('GitHub sign-in expired. Start again to get a new code.')
+      if (flow.token) return createResponse(message, 'mcp.github.oauth.poll', { authorized: true })
+      if (Date.now() >= flow.expiresAt) {
+        githubDeviceFlows.delete(requestId)
+        throw new Error('GitHub sign-in code expired. Start again to get a new code.')
+      }
+      const response = await fetchImpl('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          client_id: githubOAuthClientId ?? '',
+          device_code: flow.deviceCode,
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+        }),
+      })
+      const payload = (await response.json()) as { access_token?: string; error?: string }
+      if (payload.access_token) {
+        flow.token = payload.access_token
+        return createResponse(message, 'mcp.github.oauth.poll', { authorized: true })
+      }
+      if (payload.error === 'authorization_pending') {
+        return createResponse(message, 'mcp.github.oauth.poll', { authorized: false })
+      }
+      if (payload.error === 'slow_down') {
+        flow.intervalSeconds += 5
+        return createResponse(message, 'mcp.github.oauth.poll', {
+          authorized: false,
+          intervalSeconds: flow.intervalSeconds,
+        })
+      }
+      githubDeviceFlows.delete(requestId)
+      const errors: Record<string, string> = {
+        access_denied: 'GitHub authorization was denied.',
+        expired_token: 'GitHub sign-in code expired. Start again to get a new code.',
+        incorrect_client_credentials:
+          'This GitHub App client ID is invalid or device flow is disabled.',
+      }
+      throw new Error(
+        errors[payload.error ?? ''] ??
+          `GitHub authorization failed: ${payload.error ?? response.status}`,
+      )
+    })
+    .on('mcp.github.oauth.cancel', async (message) => {
+      const { requestId } = McpGitHubOAuthRequestPayload.parse(message.payload)
+      githubDeviceFlows.delete(requestId)
+      return createResponse(message, 'mcp.github.oauth.cancel', { ok: true })
+    })
     .on('mcp.github.test', async (message) => {
-      const { token } = McpGitHubTestPayload.parse(message.payload)
+      const auth = McpGitHubTestPayload.parse(message.payload)
+      const token = getGitHubToken(auth)
       const discovery = await discoverDraft(token)
       return createResponse(message, 'mcp.github.test', { discovery })
     })
     .on('mcp.github.connect', async (message) => {
       const payload = McpGitHubConnectPayload.parse(message.payload)
-      const discovery = await discoverDraft(payload.token)
+      const token = getGitHubToken(payload)
+      const oauthRequestId = 'oauthRequestId' in payload ? payload.oauthRequestId : undefined
+      const discovery = await discoverDraft(token)
       const availableTools = new Set(discovery.tools.map((tool) => tool.name))
       const unavailable = payload.enabledTools.filter((tool) => !availableTools.has(tool))
       if (unavailable.length > 0) {
@@ -237,7 +350,7 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
         )
       }
       const existingCredential = await deps.vault.getMcp(GITHUB_MCP_SERVER_ID, 'api')
-      await deps.vault.setMcp(GITHUB_MCP_SERVER_ID, payload.token, 'api')
+      await deps.vault.setMcp(GITHUB_MCP_SERVER_ID, token, 'api')
       const server = {
         ...githubMcpServerConfig(),
         tools: Object.fromEntries(
@@ -264,6 +377,7 @@ export function registerMcpHandlers(bus: MessageBus, deps: McpHandlerDeps): void
         })
         await deps.registry.close(GITHUB_MCP_SERVER_ID)
         await deps.registry.cacheDiscovery(discovery)
+        if (oauthRequestId) githubDeviceFlows.delete(oauthRequestId)
         return createResponse(message, 'mcp.github.connect', {
           id: GITHUB_MCP_SERVER_ID,
           server: config.mcp[GITHUB_MCP_SERVER_ID],

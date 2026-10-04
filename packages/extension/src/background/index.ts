@@ -16,6 +16,7 @@ import { registerAgentHandlers } from './handlers/agent.js'
 import { registerOAuthHandlers } from './handlers/oauth.js'
 import { registerMcpHandlers } from './handlers/mcp.js'
 import { registerSettingsHandlers } from './handlers/settings.js'
+import { registerDriveBackupHandlers } from './handlers/drive-backup.js'
 import { installOpenCodeUserAgentRule } from './opencode-headers.js'
 
 const storage = createChromeStorage()
@@ -118,6 +119,7 @@ bus
 registerSettingsHandlers(bus, { vault, models, config })
 registerMcpHandlers(bus, { config, vault, registry: mcp, marketplace: mcpMarketplace })
 registerAgentHandlers(bus, { config, vault, sessions, models, mcp })
+registerDriveBackupHandlers(bus, sessions)
 registerOAuthHandlers(bus, { vault })
 
 bus.listen()

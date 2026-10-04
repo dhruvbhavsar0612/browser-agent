@@ -1376,6 +1376,17 @@
   padding: 18px;
 }
 
+.settings-backup-divider {
+  height: 1px;
+  margin: 8px 0;
+  background: var(--settings-border, rgba(255, 255, 255, 0.12));
+}
+
+.settings-backup-panel h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
 .settings-backup-import {
   position: relative;
   overflow: hidden;

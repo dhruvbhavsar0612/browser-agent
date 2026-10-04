@@ -54,6 +54,7 @@ const NAV_SECTIONS = [
   { id: 'chat-backup', label: 'Chat backup' },
   { id: 'permissions', label: 'Permissions' },
 ] as const
+const DRIVE_BACKUP_CONNECTED_KEY = 'browser-agent.drive-backup-connected'
 
 type KeyProviderId = string
 type OAuthProviderId = 'openai' | 'anthropic'
@@ -115,6 +116,9 @@ export function SettingsView() {
   const [error, setError] = useState<string | null>(null)
   const [chatBackupBusy, setChatBackupBusy] = useState(false)
   const [chatBackupMessage, setChatBackupMessage] = useState('')
+  const [driveBackupBusy, setDriveBackupBusy] = useState(false)
+  const [driveBackupMessage, setDriveBackupMessage] = useState('')
+  const [driveBackupConnected, setDriveBackupConnected] = useState(false)
   const [vaultEntries, setVaultEntries] = useState<VaultListEntry[]>([])
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const [discovery, setDiscovery] = useState<Record<string, DiscoveryStatus>>({})
@@ -152,6 +156,7 @@ export function SettingsView() {
   const [savingCompaction, setSavingCompaction] = useState(false)
   const [activeSection, setActiveSection] = useState<string>('providers')
   const mainRef = useRef<HTMLElement>(null)
+  const driveBackupConfigured = Boolean(chrome.runtime.getManifest().oauth2?.client_id)
 
   const applyModelsResponse = useCallback((modelsRes: Awaited<ReturnType<typeof sendRequest>>) => {
     if (modelsRes.type === 'error') {
@@ -255,6 +260,13 @@ export function SettingsView() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void chrome.storage.local
+      .get(DRIVE_BACKUP_CONNECTED_KEY)
+      .then((result) => setDriveBackupConnected(result[DRIVE_BACKUP_CONNECTED_KEY] === true))
+      .catch(() => setDriveBackupConnected(false))
+  }, [])
 
   // Sync compaction draft when config changes externally
   useEffect(() => {
@@ -822,6 +834,51 @@ export function SettingsView() {
     } finally {
       input.value = ''
       setChatBackupBusy(false)
+    }
+  }
+
+  async function runDriveBackupAction(action: 'connect' | 'save' | 'restore' | 'disconnect') {
+    setDriveBackupBusy(true)
+    setDriveBackupMessage('')
+    try {
+      const type = `drive-backup.${action}` as const
+      const response = await sendRequest(type)
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      const payload = (response.payload ?? {}) as {
+        connected?: boolean
+        backupAvailable?: boolean
+        modifiedTime?: string
+        savedAt?: string
+        importedSessions?: number
+        skippedSessions?: number
+      }
+      setDriveBackupConnected(action !== 'disconnect')
+      if (action === 'connect') {
+        setDriveBackupMessage(
+          payload.backupAvailable
+            ? `Connected. A backup from ${payload.modifiedTime ? new Date(payload.modifiedTime).toLocaleString() : 'an earlier session'} is available to restore.`
+            : 'Connected. No earlier backup was found; save one to start.',
+        )
+      } else if (action === 'save') {
+        setDriveBackupMessage(
+          `Chat backup saved to your Google Drive app data${payload.savedAt ? ` at ${new Date(payload.savedAt).toLocaleString()}` : ''}.`,
+        )
+      } else if (action === 'restore') {
+        setDriveBackupMessage(
+          `Restored ${payload.importedSessions ?? 0} chats. ${payload.skippedSessions ?? 0} existing chats were skipped.`,
+        )
+        const channel = new BroadcastChannel(SESSION_CHANGE_CHANNEL)
+        channel.postMessage({ type: 'restored' })
+        channel.close()
+      } else {
+        setDriveBackupMessage('Google Drive disconnected from this extension.')
+      }
+    } catch (err) {
+      setDriveBackupMessage(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDriveBackupBusy(false)
     }
   }
 
@@ -2200,6 +2257,63 @@ export function SettingsView() {
               {chatBackupMessage ? (
                 <p className="settings-hint" role="status">
                   {chatBackupMessage}
+                </p>
+              ) : null}
+              <div className="settings-backup-divider" />
+              <h3>Google Drive backup</h3>
+              <p className="settings-hint">
+                Keep one private backup in your Google Drive app data. After reinstalling, sign in
+                with the same Google account and restore it here. Browser Agent only requests access
+                to its own backup data.
+              </p>
+              {!driveBackupConfigured ? (
+                <p className="settings-hint" role="status">
+                  Drive sign-in is not enabled in this build. The release build needs a Google OAuth
+                  client ID and a stable extension key.
+                </p>
+              ) : null}
+              <div className="settings-row">
+                {!driveBackupConnected ? (
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-primary"
+                    disabled={!driveBackupConfigured || driveBackupBusy}
+                    onClick={() => void runDriveBackupAction('connect')}
+                  >
+                    {driveBackupBusy ? 'Connecting…' : 'Connect Google Drive'}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="settings-btn settings-btn-primary"
+                      disabled={driveBackupBusy}
+                      onClick={() => void runDriveBackupAction('save')}
+                    >
+                      {driveBackupBusy ? 'Working…' : 'Back up to Drive'}
+                    </button>
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      disabled={driveBackupBusy}
+                      onClick={() => void runDriveBackupAction('restore')}
+                    >
+                      Restore from Drive
+                    </button>
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      disabled={driveBackupBusy}
+                      onClick={() => void runDriveBackupAction('disconnect')}
+                    >
+                      Disconnect
+                    </button>
+                  </>
+                )}
+              </div>
+              {driveBackupMessage ? (
+                <p className="settings-hint" role="status">
+                  {driveBackupMessage}
                 </p>
               ) : null}
             </div>

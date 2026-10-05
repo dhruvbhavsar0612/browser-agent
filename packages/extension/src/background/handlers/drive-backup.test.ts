@@ -137,4 +137,19 @@ describe('Google Drive chat backup handlers', () => {
     expect(removeCachedAuthToken).toHaveBeenCalledWith({ token: 'access-token' })
     expect(storageRemove).toHaveBeenCalledWith('browser-agent.drive-backup-connected')
   })
+
+  it('clears connected state when a silent token refresh requires interactive sign-in', async () => {
+    getAuthToken.mockRejectedValueOnce(new Error('User interaction required'))
+    storageRemove.mockResolvedValueOnce(undefined)
+
+    await expect(dispatch('drive-backup.save')).rejects.toThrow(
+      'Google Drive access is missing or expired. Reconnect Google Drive to continue.',
+    )
+    expect(getAuthToken).toHaveBeenCalledWith({
+      interactive: false,
+      scopes: ['https://www.googleapis.com/auth/drive.appdata'],
+    })
+    expect(storageRemove).toHaveBeenCalledWith('browser-agent.drive-backup-connected')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

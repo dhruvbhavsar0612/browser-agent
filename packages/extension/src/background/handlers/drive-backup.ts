@@ -17,9 +17,19 @@ function ensureConfigured(): void {
 
 async function getToken(interactive: boolean): Promise<string> {
   ensureConfigured()
-  const { token } = await chrome.identity.getAuthToken({ interactive, scopes: [DRIVE_SCOPE] })
-  if (!token) throw new Error('Google did not return an access token')
-  return token
+  try {
+    const { token } = await chrome.identity.getAuthToken({ interactive, scopes: [DRIVE_SCOPE] })
+    if (token) return token
+    if (interactive) throw new Error('Google did not return an access token')
+  } catch (error) {
+    if (interactive) {
+      throw new Error(
+        `Google Drive sign-in failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+  await chrome.storage.local.remove(CONNECTED_KEY).catch(() => undefined)
+  throw new Error('Google Drive access is missing or expired. Reconnect Google Drive to continue.')
 }
 
 async function driveRequest<T>(token: string, url: string, init: RequestInit = {}): Promise<T> {

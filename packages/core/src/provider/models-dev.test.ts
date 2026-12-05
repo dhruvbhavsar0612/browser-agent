@@ -56,4 +56,20 @@ describe('models.dev', () => {
     expect(result.offline).toBe(true)
     expect(result.error).toContain('offline')
   })
+
+  it('invokes fetch without binding `this` to the ModelsDevService instance (MV3 WorkerGlobalScope)', async () => {
+    const catalog = getBundledSnapshot()
+    const strictFetch = function (this: unknown) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation")
+      }
+      return Promise.resolve(Response.json(catalog))
+    } as unknown as typeof fetch
+
+    const svc = new ModelsDevService(createMemoryStorage(), strictFetch)
+    const result = await svc.discoverProvider('anthropic', { forceRefresh: true })
+    expect(result.offline).toBe(false)
+    expect(result.source).toBe('network')
+    expect(result.provider.id).toBe('anthropic')
+  })
 })

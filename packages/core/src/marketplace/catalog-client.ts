@@ -71,10 +71,16 @@ function parseCatalog(input: unknown): MarketplaceCatalog {
  * resolve credentials, or create an MCP transport.
  */
 export class HttpMarketplaceCatalogClient implements MarketplaceCatalogClient {
+  private readonly fetchImpl: FetchLike
+
   constructor(
     private readonly catalogUrl: string,
-    private readonly fetchImpl: FetchLike = fetch,
-  ) {}
+    fetchImpl?: FetchLike,
+  ) {
+    this.fetchImpl = fetchImpl
+      ? (...args) => fetchImpl(...args)
+      : (...args) => globalThis.fetch(...args)
+  }
 
   async getCatalog(options: { signal?: AbortSignal } = {}): Promise<MarketplaceCatalog> {
     const response = await this.fetchImpl(this.catalogUrl, {

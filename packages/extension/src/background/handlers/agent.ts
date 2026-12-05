@@ -5,6 +5,7 @@ import {
   buildRunRuleset,
   appendBrowserToolSkill,
   activeMarketplaceSkillInstructions,
+  compactStepMessagesIfNeeded,
   createMcpAiSdkTools,
   credentialSecretToApiKey,
   filterToolsByPermission,
@@ -247,21 +248,25 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
         }
       }
 
-      const browserTools = toAiSdkTools(availableTools, {
-        sessionId,
-        tabId: payload.tabId,
-        boundTabId,
-        browser: browserBridge,
-        signal: controller.signal,
-        ask: (input) =>
-          permission.ask({
-            sessionID: sessionId,
-            ruleset,
-            permission: input.permission,
-            patterns: input.patterns,
-            metadata: input.metadata,
-          }),
-      })
+      const browserTools = toAiSdkTools(
+        availableTools,
+        {
+          sessionId,
+          tabId: payload.tabId,
+          boundTabId,
+          browser: browserBridge,
+          signal: controller.signal,
+          ask: (input) =>
+            permission.ask({
+              sessionID: sessionId,
+              ruleset,
+              permission: input.permission,
+              patterns: input.patterns,
+              metadata: input.metadata,
+            }),
+        },
+        { maxResultChars: appConfig.compaction.maxToolResultChars },
+      )
       const remoteTools = deps.mcp
         ? await createMcpAiSdkTools({
             registry: deps.mcp,
@@ -373,6 +378,17 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
         providerOptions: providerOptions as Parameters<typeof runAgentLoop>[0]['providerOptions'],
         headers: requestHeaders,
         formatError: (err) => formatProviderErrorText(err, activeErrorContext),
+        prepareStep: async ({ stepNumber, messages: stepMessages }) => {
+          if (stepNumber === 0) return {}
+          return compactStepMessagesIfNeeded({
+            messages: stepMessages,
+            system: promptSystem,
+            discoveredContext,
+            config: appConfig.compaction,
+            summarize,
+            onCompaction: reportCompaction,
+          })
+        },
         onEvent: push,
         session:
           payload.sessionId && deps.sessions

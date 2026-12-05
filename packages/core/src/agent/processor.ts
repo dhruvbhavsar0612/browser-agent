@@ -180,10 +180,34 @@ function toolCallKey(toolName: string, args: unknown): string {
   return `${toolName}:${stableJson(args)}`
 }
 
+function summarizeScreenshotResult(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== 'object') return null
+  const record = result as Record<string, unknown>
+  if (
+    typeof record.mimeType === 'string' &&
+    record.mimeType.startsWith('image/') &&
+    typeof record.dataBase64 === 'string'
+  ) {
+    return {
+      mimeType: record.mimeType,
+      byteLength:
+        typeof record.byteLength === 'number'
+          ? record.byteLength
+          : Math.round((record.dataBase64.length * 3) / 4),
+      imageOmittedFromHistory: true,
+      ...(typeof record.truncatedNote === 'string' ? { truncatedNote: record.truncatedNote } : {}),
+    }
+  }
+  return null
+}
+
 export function truncateToolResultDefault(
   result: unknown,
   maxChars = DEFAULT_TOOL_RESULT_MAX_CHARS,
 ): unknown {
+  const screenshotSummary = summarizeScreenshotResult(result)
+  if (screenshotSummary) return screenshotSummary
+
   if (typeof result === 'string') {
     if (result.length <= maxChars) return result
     return `${result.slice(0, maxChars)}\n… [truncated ${result.length - maxChars} chars]`

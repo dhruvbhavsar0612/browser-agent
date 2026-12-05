@@ -195,7 +195,10 @@ export class RemoteMcpRegistry {
     private readonly storage: StorageAdapter,
     private readonly options: RemoteMcpRegistryOptions = {},
   ) {
-    this.fetchImpl = options.fetch ?? fetch
+    const customFetch = options.fetch
+    this.fetchImpl = customFetch
+      ? (...args) => customFetch(...args)
+      : (...args) => globalThis.fetch(...args)
     this.idleMs = options.idleMs ?? 15_000
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000
     this.now = options.now ?? Date.now

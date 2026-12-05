@@ -80,6 +80,7 @@ export type { AgentLoopOptions, AgentLoopResult, AgentLoopSession } from './loop
 export {
   buildSessionPrompt,
   capToolValue,
+  compactStepMessagesIfNeeded,
   estimateModelMessageTokens,
   findCompactionCutoff,
   prepareSessionPrompt,
@@ -88,6 +89,7 @@ export {
   COMPACTION_SUMMARY_SYSTEM_PROMPT,
 } from './context.js'
 export type {
+  CompactStepMessagesOptions,
   CompactionStatus,
   ContextBudget,
   PreparedSessionPrompt,

@@ -95,6 +95,35 @@ function collectImportantFields(value: unknown): { urls: string[]; errors: strin
  * high-value navigation/failure details.
  */
 export function capToolValue(value: unknown, maxChars: number): unknown {
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    if (
+      typeof record.mimeType === 'string' &&
+      record.mimeType.startsWith('image/') &&
+      typeof record.dataBase64 === 'string'
+    ) {
+      return {
+        mimeType: record.mimeType,
+        byteLength:
+          typeof record.byteLength === 'number'
+            ? record.byteLength
+            : Math.round((record.dataBase64.length * 3) / 4),
+        imageOmittedFromHistory: true,
+      }
+    }
+    // Strip legacy truncated base64 screenshot previews stored by earlier versions
+    if (
+      record.truncated === true &&
+      typeof record.preview === 'string' &&
+      record.preview.includes('"dataBase64"')
+    ) {
+      return {
+        truncated: true,
+        imageOmittedFromHistory: true,
+        note: 'Earlier screenshot omitted from history to stay within context limits.',
+      }
+    }
+  }
   const serialized = safeSerialize(value)
   if (serialized.length <= maxChars) return value
   const important = collectImportantFields(value)
@@ -250,17 +279,46 @@ export function transcriptToModelMessages(
   return messages
 }
 
-function contentChars(message: ModelMessage): number {
-  if (typeof message.content === 'string') return message.content.length
-  return message.content.reduce((total, part) => total + safeSerialize(part).length, 0)
+const ESTIMATED_IMAGE_TOKENS = 1_600
+
+function estimatePartTokens(part: unknown): number {
+  if (part && typeof part === 'object') {
+    const record = part as Record<string, unknown>
+    if (record.type === 'tool-result' && record.output && typeof record.output === 'object') {
+      const output = record.output as { type?: string; value?: unknown }
+      if (output.type === 'content' && Array.isArray(output.value)) {
+        return output.value.reduce((sum: number, item: unknown) => {
+          if (
+            item &&
+            typeof item === 'object' &&
+            ((item as { type?: string }).type === 'image-data' ||
+              (item as { type?: string }).type === 'file-data')
+          ) {
+            return sum + ESTIMATED_IMAGE_TOKENS
+          }
+          return sum + Math.ceil(safeSerialize(item).length / 4)
+        }, 4)
+      }
+    }
+    if (record.type === 'image' || record.type === 'file') {
+      return ESTIMATED_IMAGE_TOKENS
+    }
+  }
+  return Math.ceil(safeSerialize(part).length / 4)
 }
 
 /** Conservative tokenizer-independent estimate suitable for preflight checks. */
 export function estimateModelMessageTokens(messages: ModelMessage[], system?: string): number {
   let tokens = system ? Math.ceil(system.length / 4) + 4 : 0
   for (const message of messages) {
-    tokens += 5 + Math.ceil(contentChars(message) / 4)
-    if (Array.isArray(message.content)) tokens += message.content.length * 3
+    if (typeof message.content === 'string') {
+      tokens += 5 + Math.ceil(message.content.length / 4)
+    } else if (Array.isArray(message.content)) {
+      tokens += 5 + message.content.length * 3
+      for (const part of message.content) {
+        tokens += estimatePartTokens(part)
+      }
+    }
   }
   return tokens
 }
@@ -477,10 +535,16 @@ export async function prepareSessionPrompt(
   const recentTurns = options.force
     ? Math.max(1, Math.floor(options.config.recentTurns / 2))
     : options.config.recentTurns
-  const cutoff = findCompactionCutoff(transcript, {
+  let cutoff = findCompactionCutoff(transcript, {
     afterMessageId: latest?.compactedThroughMessageId,
     recentTurns,
   })
+  if (cutoff === null && options.force && recentTurns > 1) {
+    cutoff = findCompactionCutoff(transcript, {
+      afterMessageId: latest?.compactedThroughMessageId,
+      recentTurns: 1,
+    })
+  }
   if (cutoff === null) {
     return {
       ...initial,
@@ -589,6 +653,156 @@ export async function prepareSessionPrompt(
     estimatedTokens: estimatedTokensAfter,
     budget,
     compacted: true,
+  }
+}
+
+function pruneOlderToolOutputsInMessages(
+  messages: ModelMessage[],
+  olderToolMaxChars: number,
+): ModelMessage[] {
+  // Keep the most recent tool message intact (including its latest screenshot image);
+  // strip images and shrink verbose tool payloads from earlier tool messages.
+  let lastToolIndex = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'tool') {
+      lastToolIndex = i
+      break
+    }
+  }
+
+  return messages.map((msg, index) => {
+    if (msg.role !== 'tool' || index === lastToolIndex || !Array.isArray(msg.content)) {
+      return msg
+    }
+    const prunedContent = msg.content.map((part) => {
+      if (part.type !== 'tool-result') return part
+      const output = part.output
+      if (output.type === 'content' && Array.isArray(output.value)) {
+        const nextItems = output.value.map((item) =>
+          item.type === 'image-data' || item.type === 'file-data'
+            ? {
+                type: 'text' as const,
+                text: '[Earlier screenshot image omitted to stay within context budget.]',
+              }
+            : item,
+        )
+        return { ...part, output: { ...output, value: nextItems } }
+      }
+      if (output.type === 'text' && output.value.length > olderToolMaxChars) {
+        return {
+          ...part,
+          output: {
+            ...output,
+            value: `${output.value.slice(0, olderToolMaxChars)}\n… [compacted earlier tool output]`,
+          },
+        }
+      }
+      if (output.type === 'json') {
+        const capped = capToolValue(output.value, olderToolMaxChars)
+        if (capped !== output.value) {
+          return {
+            ...part,
+            output: { ...output, value: JSON.parse(JSON.stringify(capped)) },
+          }
+        }
+      }
+      return part
+    })
+    return { ...msg, content: prunedContent }
+  })
+}
+
+export type CompactStepMessagesOptions = {
+  messages: ModelMessage[]
+  system?: string
+  discoveredContext?: number
+  config: CompactionConfig
+  summarize: (input: string) => Promise<string>
+  onCompaction?: (status: CompactionStatus) => void
+}
+
+/**
+ * In-flight step compaction for multi-step tool runs (`streamText` `prepareStep`).
+ * Keeps tool-calling loops under the model's context budget even within a single user turn.
+ */
+export async function compactStepMessagesIfNeeded(
+  options: CompactStepMessagesOptions,
+): Promise<{ messages?: ModelMessage[]; system?: string }> {
+  const budget = resolveContextBudget(options.discoveredContext, options.config)
+  const beforeTokens = estimateModelMessageTokens(options.messages, options.system)
+  if (beforeTokens < budget.triggerInputTokens) {
+    return {}
+  }
+
+  // Pass 1: fast deterministic pruning of older images & verbose tool results
+  const pruned = pruneOlderToolOutputsInMessages(
+    options.messages,
+    Math.min(2_000, options.config.maxToolResultChars),
+  )
+  const afterPruneTokens = estimateModelMessageTokens(pruned, options.system)
+  if (afterPruneTokens < budget.triggerInputTokens) {
+    return { messages: pruned }
+  }
+
+  // Pass 2: summarize earlier messages while preserving the latest exchange intact
+  if (pruned.length <= 2) {
+    return { messages: pruned }
+  }
+
+  // Keep the trailing assistant tool-call + tool result pair (or last 2 messages) verbatim
+  let splitIndex = pruned.length - 2
+  if (splitIndex > 0 && pruned[splitIndex]?.role === 'tool') {
+    splitIndex -= 1
+  }
+  if (splitIndex <= 0) {
+    return { messages: pruned }
+  }
+
+  const head = pruned.slice(0, splitIndex)
+  const tail = pruned.slice(splitIndex)
+  options.onCompaction?.({
+    status: 'started',
+    estimatedTokens: afterPruneTokens,
+    contextTokens: budget.contextTokens,
+  })
+
+  try {
+    const serializedHead = head
+      .map((m) => `${m.role}: ${safeSerialize(m.content).slice(0, 6_000)}`)
+      .join('\n')
+    const summary = (
+      await summarizeWithinContext(
+        `Earlier steps in this run to compact:\n${serializedHead}`,
+        Math.max(8_000, Math.floor(budget.contextTokens * 2.5)),
+        options.summarize,
+      )
+    ).trim()
+    if (!summary) return { messages: pruned }
+
+    const compactedSystem = [
+      options.system,
+      `Summary of earlier steps in this run:\n${summary}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const compactedMessages: ModelMessage[] = [
+      { role: 'user', content: 'Continue from the compacted earlier steps.' },
+      ...tail,
+    ]
+    const estimatedAfter = estimateModelMessageTokens(compactedMessages, compactedSystem)
+    options.onCompaction?.({
+      status: 'completed',
+      epoch: 0,
+      compactedMessages: head.length,
+      estimatedTokens: estimatedAfter,
+    })
+    return { messages: compactedMessages, system: compactedSystem }
+  } catch (err) {
+    options.onCompaction?.({
+      status: 'failed',
+      message: err instanceof Error ? err.message : String(err),
+    })
+    return { messages: pruned }
   }
 }
 

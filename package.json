@@ -1,7 +1,7 @@
 {
   "name": "browser-agent",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "BYOK browser AI agent extension",
   "packageManager": "pnpm@10.33.3",
   "scripts": {

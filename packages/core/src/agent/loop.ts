@@ -41,6 +41,8 @@ export type AgentLoopOptions = {
   headers?: Record<string, string>
   /** Optional custom error formatter for user-facing stream error events. */
   formatError?: (error: unknown) => string
+  /** Optional per-step hook forwarded to streamText (e.g. in-flight step compaction). */
+  prepareStep?: Parameters<typeof streamText>[0]['prepareStep']
   onContextOverflow?: (
     error: unknown,
   ) => Promise<{ messages: ModelMessage[]; system?: string } | null>
@@ -149,6 +151,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         abortSignal: options.abortSignal,
         providerOptions: options.providerOptions,
         headers: options.headers,
+        ...(options.prepareStep ? { prepareStep: options.prepareStep } : {}),
       })
       streamResult = await processFullStream(result.fullStream, {
         onEvent,

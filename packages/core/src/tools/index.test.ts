@@ -96,4 +96,44 @@ describe('tools', () => {
     })
     expect(result).toEqual({ echoed: 'hi' })
   })
+
+  it('converts screenshot tool results into vision image-data blocks and caps oversized text outputs', () => {
+    const ask = vi.fn(async () => undefined)
+    const tools = toAiSdkTools(
+      listTools().filter((t) => t.id === 'page_screenshot' || t.id === 'echo'),
+      { sessionId: 'sess-1', ask },
+      { maxResultChars: 1_000 },
+    )
+
+    const screenshotTool = tools.page_screenshot as {
+      toModelOutput?: (opts: { toolCallId: string; input: unknown; output: unknown }) => unknown
+    }
+    const imageModelOutput = screenshotTool.toModelOutput?.({
+      toolCallId: 'shot-1',
+      input: {},
+      output: {
+        mimeType: 'image/jpeg',
+        dataBase64: 'A'.repeat(150_000),
+        byteLength: 112_500,
+      },
+    })
+    expect(imageModelOutput).toMatchObject({
+      type: 'content',
+      value: [
+        { type: 'text', text: expect.stringContaining('image/jpeg') },
+        { type: 'image-data', mediaType: 'image/jpeg', data: expect.any(String) },
+      ],
+    })
+
+    const echoAiTool = tools.echo as {
+      toModelOutput?: (opts: { toolCallId: string; input: unknown; output: unknown }) => unknown
+    }
+    const cappedOutput = echoAiTool.toModelOutput?.({
+      toolCallId: 'echo-1',
+      input: {},
+      output: { text: 'x'.repeat(20_000) },
+    }) as { type: string; value: { truncated?: boolean } }
+    expect(cappedOutput.type).toBe('json')
+    expect(cappedOutput.value.truncated).toBe(true)
+  })
 })

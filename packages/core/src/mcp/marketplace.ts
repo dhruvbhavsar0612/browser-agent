@@ -87,11 +87,17 @@ export function connectorManifestToConfig(input: unknown): {
 }
 
 export class McpMarketplaceService {
+  private readonly fetchImpl: FetchLike
+
   constructor(
-    private readonly fetchImpl: FetchLike = fetch,
+    fetchImpl?: FetchLike,
     private readonly catalog?: MarketplaceCatalogClient,
     private readonly registryUrl = OFFICIAL_MCP_REGISTRY_URL,
-  ) {}
+  ) {
+    this.fetchImpl = fetchImpl
+      ? (...args) => fetchImpl(...args)
+      : (...args) => globalThis.fetch(...args)
+  }
 
   async search(
     query: string,

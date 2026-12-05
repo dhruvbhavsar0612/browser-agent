@@ -82,10 +82,18 @@ export function getBundledSnapshot(): ModelsCatalog {
 }
 
 export class ModelsDevService {
+  private readonly fetchImpl: typeof fetch
+
   constructor(
     private readonly storage: StorageAdapter,
-    private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+    fetchImpl?: typeof fetch,
+  ) {
+    // Wrap fetch so invoking it through a class field never binds `this` to the service
+    // instance (which throws "Illegal invocation" on Chrome MV3 WorkerGlobalScope).
+    this.fetchImpl = fetchImpl
+      ? (...args) => fetchImpl(...args)
+      : (...args) => globalThis.fetch(...args)
+  }
 
   /**
    * Discover one connected provider. The full models.dev response is never

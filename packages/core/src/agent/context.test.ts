@@ -9,6 +9,7 @@ import {
 import {
   buildSessionPrompt,
   capToolValue,
+  compactStepMessagesIfNeeded,
   estimateModelMessageTokens,
   findCompactionCutoff,
   prepareSessionPrompt,
@@ -285,5 +286,83 @@ describe('context estimation and compaction', () => {
       summarize: async () => 'summary',
     })
     expect(small.compacted).toBe(true)
+  })
+
+  it('strips base64 screenshots from persisted tool values and legacy previews', () => {
+    expect(
+      capToolValue({ mimeType: 'image/jpeg', dataBase64: 'A'.repeat(150_000), byteLength: 100_000 }, 12_000),
+    ).toEqual({
+      mimeType: 'image/jpeg',
+      byteLength: 100_000,
+      imageOmittedFromHistory: true,
+    })
+
+    expect(
+      capToolValue(
+        { truncated: true, originalLength: 150_000, preview: '{"mimeType":"image/jpeg","dataBase64":"/9j/4AAQ..."}' },
+        12_000,
+      ),
+    ).toMatchObject({
+      truncated: true,
+      imageOmittedFromHistory: true,
+    })
+  })
+
+  it('prunes older step images and compacts in-flight multi-step tool loops when approaching budget', async () => {
+    const summarize = vi.fn(async () => 'Compacted step summary.')
+    const statuses: string[] = []
+
+    const result = await compactStepMessagesIfNeeded({
+      messages: [
+        { role: 'user', content: 'Inspect page' },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'page_read', input: {} }],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'c1',
+              toolName: 'page_read',
+              output: { type: 'text', value: 'z'.repeat(30_000) },
+            },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool-call', toolCallId: 'c2', toolName: 'page_screenshot', input: {} }],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'c2',
+              toolName: 'page_screenshot',
+              output: {
+                type: 'content',
+                value: [
+                  { type: 'text', text: 'Captured screenshot' },
+                  { type: 'image-data', data: 'B'.repeat(100_000), mediaType: 'image/jpeg' },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      discoveredContext: 8_192,
+      config,
+      summarize,
+      onCompaction: (s) => statuses.push(s.status),
+    })
+
+    expect(result.messages).toBeDefined()
+    const serialized = JSON.stringify(result.messages)
+    expect(serialized.length).toBeLessThan(120_000)
+    // Latest screenshot image stays intact while earlier giant text output is pruned
+    expect(serialized).toContain('image-data')
+    expect(serialized).not.toContain('z'.repeat(10_000))
   })
 })

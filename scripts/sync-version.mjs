@@ -26,10 +26,11 @@ function patchJson(relPath, mutator) {
 function patchManifestTs(relPath) {
   const path = resolve(root, relPath)
   const src = readFileSync(path, 'utf8')
-  const next = src.replace(/version:\s*'[^']+'/, `version: '${version}'`)
-  if (next === src) {
+  const pattern = /version:\s*'[^']+'/
+  if (!pattern.test(src)) {
     throw new Error(`Could not find version field in ${relPath}`)
   }
+  const next = src.replace(pattern, `version: '${version}'`)
   writeFileSync(path, next)
   console.log(`updated ${relPath} → ${version}`)
 }

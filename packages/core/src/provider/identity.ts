@@ -88,6 +88,18 @@ export function buildProviderRequestHeaders(
 ): Record<string, string> {
   const sessionID = input.sessionID?.trim()
   const requestID = input.requestID?.trim()
+  const isAnthropicDirect =
+    input.providerID === 'anthropic' ||
+    (() => {
+      if (!input.baseURL?.trim()) return false
+      try {
+        const hostname = new URL(input.baseURL).hostname.toLowerCase()
+        return hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
+      } catch {
+        return false
+      }
+    })()
+
   const identity: Record<string, string> = usesOpenCodeProtocol(input.providerID, input.baseURL)
     ? {
         'User-Agent': CLIENT_USER_AGENT,
@@ -97,6 +109,7 @@ export function buildProviderRequestHeaders(
       }
     : {
         'User-Agent': CLIENT_USER_AGENT,
+        ...(isAnthropicDirect ? { 'anthropic-dangerous-direct-browser-access': 'true' } : {}),
         ...(sessionID ? { 'x-session-affinity': sessionID, 'X-Session-Id': sessionID } : {}),
       }
 

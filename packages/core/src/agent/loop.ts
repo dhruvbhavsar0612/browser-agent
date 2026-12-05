@@ -39,6 +39,8 @@ export type AgentLoopOptions = {
   providerOptions?: Parameters<typeof streamText>[0]['providerOptions']
   /** Per-request HTTP headers (OpenCode session identity, User-Agent, …). */
   headers?: Record<string, string>
+  /** Optional custom error formatter for user-facing stream error events. */
+  formatError?: (error: unknown) => string
   onContextOverflow?: (
     error: unknown,
   ) => Promise<{ messages: ModelMessage[]; system?: string } | null>
@@ -171,7 +173,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     }
 
     if (streamResult.error) {
-      options.onEvent({ kind: 'error', message: errorMessage(streamResult.error) })
+      const formatted = options.formatError
+        ? options.formatError(streamResult.error)
+        : errorMessage(streamResult.error)
+      options.onEvent({ kind: 'error', message: formatted })
     }
     return streamResult
   }

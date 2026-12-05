@@ -8,6 +8,7 @@ import {
   createMcpAiSdkTools,
   credentialSecretToApiKey,
   filterToolsByPermission,
+  formatProviderErrorText,
   generateText,
   getAgent,
   getModel,
@@ -120,6 +121,14 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
       seq += 1
     }
 
+    let activeErrorContext: {
+      providerId?: string
+      providerName?: string
+      modelId?: string
+      baseURL?: string
+      credentialType?: 'api' | 'oauth'
+    } = {}
+
     startKeepalive()
     try {
       const appConfig = await deps.config.get()
@@ -163,6 +172,13 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
       const providerConfig = appConfig.provider[modelRef.providerID]
       const sessionId = payload.sessionId ?? requestId
       const baseURL = resolveProviderBaseURL(modelRef.providerID, providerConfig?.api)
+      activeErrorContext = {
+        providerId: modelRef.providerID,
+        providerName: providerConfig?.name ?? modelRef.providerID,
+        modelId: modelRef.modelID,
+        baseURL,
+        credentialType: credential?.type,
+      }
       const requestHeaders = buildProviderRequestHeaders({
         providerID: modelRef.providerID,
         baseURL,
@@ -356,6 +372,7 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
         abortSignal: controller.signal,
         providerOptions: providerOptions as Parameters<typeof runAgentLoop>[0]['providerOptions'],
         headers: requestHeaders,
+        formatError: (err) => formatProviderErrorText(err, activeErrorContext),
         onEvent: push,
         session:
           payload.sessionId && deps.sessions
@@ -411,9 +428,7 @@ export function registerAgentHandlers(bus: MessageBus, deps: AgentHandlerDeps): 
       const messageText =
         err instanceof MissingApiKeyError
           ? err.message
-          : err instanceof Error
-            ? err.message
-            : String(err)
+          : formatProviderErrorText(err, activeErrorContext)
       push({ kind: 'error', message: messageText })
       port.postMessage(createResponse(message, 'agent.prompt', { ok: false, error: messageText }))
     } finally {

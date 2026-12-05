@@ -47,7 +47,10 @@ const SDK_LOADERS: Record<LanguageModelSdk, BundledProviderLoader> = {
     createAnthropic({
       apiKey: opts.apiKey,
       baseURL: opts.baseURL,
-      headers: opts.headers,
+      headers: {
+        'anthropic-dangerous-direct-browser-access': 'true',
+        ...opts.headers,
+      },
       fetch: opts.fetch,
     }),
 

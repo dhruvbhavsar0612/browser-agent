@@ -64,7 +64,7 @@ describe('buildProviderRequestHeaders', () => {
     expect(headers['x-session-affinity']).toBeUndefined()
   })
 
-  it('uses session-affinity headers for non-OpenCode providers', () => {
+  it('uses session-affinity and direct browser-access headers for Anthropic', () => {
     expect(
       buildProviderRequestHeaders({
         providerID: 'anthropic',
@@ -72,6 +72,7 @@ describe('buildProviderRequestHeaders', () => {
       }),
     ).toMatchObject({
       'User-Agent': CLIENT_USER_AGENT,
+      'anthropic-dangerous-direct-browser-access': 'true',
       'x-session-affinity': 'sess-2',
       'X-Session-Id': 'sess-2',
     })

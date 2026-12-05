@@ -68,3 +68,10 @@ export type { OpenCodeProviderId, ProviderRequestIdentity } from './identity.js'
 
 export { resolveLanguageModelSdk, resolveOpenCodeModelSdk } from './model-api.js'
 export type { LanguageModelSdk } from './model-api.js'
+
+export { diagnoseProviderError, formatProviderErrorText } from './errors.js'
+export type {
+  ProviderErrorCategory,
+  ProviderErrorContext,
+  ProviderErrorDiagnostic,
+} from './errors.js'

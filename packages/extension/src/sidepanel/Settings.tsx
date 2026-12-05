@@ -10,41 +10,98 @@ import {
   type AppConfigType,
   type CompactionConfigType,
   type ModelDiscoverySource,
+  type ModelInfo,
   type ProviderInfo,
   type ReasoningEffortType,
   type VaultListEntry,
 } from '@browser-agent/core'
 import { sendRequest } from './client.js'
+import { ErrorBanner } from './ErrorBanner.js'
 import { RemoteMcpSettings } from './RemoteMcpSettings.js'
+import { useTheme, type ThemeMode } from './ThemeProvider.js'
 import './Settings.css'
 
-const KEY_PROVIDERS = [
+type BuiltInProviderMeta = {
+  id: string
+  label: string
+  keyHint: string
+  keyLink?: string
+  keyLinkLabel?: string
+  placeholder: string
+  authNote?: string
+}
+
+const KEY_PROVIDERS: readonly BuiltInProviderMeta[] = [
+  {
+    id: 'anthropic',
+    label: 'Anthropic (Claude)',
+    keyHint: 'Create an API key in Anthropic Console.',
+    keyLink: 'https://console.anthropic.com/settings/keys',
+    keyLinkLabel: 'console.anthropic.com',
+    placeholder: 'sk-ant-api…',
+    authNote:
+      'Uses Anthropic API keys directly. Claude Pro/Max web subscriptions do not provide third-party OAuth API access.',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    keyHint: 'Create an API key in the OpenAI Platform dashboard.',
+    keyLink: 'https://platform.openai.com/api-keys',
+    keyLinkLabel: 'platform.openai.com',
+    placeholder: 'sk-proj-…',
+    authNote:
+      'Uses OpenAI Platform API keys. Consumer ChatGPT Plus/Pro web logins cannot call api.openai.com directly.',
+  },
+  {
+    id: 'google',
+    label: 'Google AI Studio (Gemini)',
+    keyHint: 'Create a Gemini API key in Google AI Studio.',
+    keyLink: 'https://aistudio.google.com/apikey',
+    keyLinkLabel: 'aistudio.google.com',
+    placeholder: 'AIza…',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    keyHint: 'Access Claude, GPT, Gemini, and open models with one key.',
+    keyLink: 'https://openrouter.ai/keys',
+    keyLinkLabel: 'openrouter.ai',
+    placeholder: 'sk-or-…',
+  },
   {
     id: 'opencode-go',
     label: 'OpenCode Go',
-    oauth: false as const,
     keyHint: 'Low-cost open coding models. Subscribe at opencode.ai, then paste your API key.',
     keyLink: 'https://opencode.ai/docs/go',
+    keyLinkLabel: 'opencode.ai/docs/go',
+    placeholder: 'sk-…',
   },
   {
     id: 'opencode',
     label: 'OpenCode Zen',
-    oauth: false as const,
     keyHint: 'OpenCode Zen models. Get an API key from the OpenCode console.',
     keyLink: 'https://opencode.ai/docs/zen',
+    keyLinkLabel: 'opencode.ai/docs/zen',
+    placeholder: 'sk-…',
   },
-  { id: 'anthropic', label: 'Anthropic', oauth: true as const, oauthLabel: 'Claude' },
-  { id: 'openai', label: 'OpenAI', oauth: true as const, oauthLabel: 'ChatGPT' },
   {
-    id: 'google',
-    label: 'Google AI Studio (Gemini)',
-    oauth: false as const,
-    keyHint: 'Create a key at aistudio.google.com/apikey',
-    keyLink: 'https://aistudio.google.com/apikey',
+    id: 'openai-compatible',
+    label: 'OpenAI-compatible',
+    keyHint: 'Connect Ollama, LM Studio, vLLM, or any OpenAI-compatible HTTP endpoint.',
+    placeholder: 'Optional for local servers',
   },
-  { id: 'openrouter', label: 'OpenRouter', oauth: false as const },
-  { id: 'openai-compatible', label: 'OpenAI-compatible', oauth: false as const },
 ] as const
+
+const RECOMMENDED_MODEL_PATTERNS: Record<string, RegExp[]> = {
+  anthropic: [/^claude-sonnet-4-[56]$/i, /^claude-haiku-4-5/i, /^claude-opus-4-[567]$/i],
+  openai: [/^gpt-4o-mini$/i, /^gpt-4\.1$/i, /^gpt-4\.1-mini$/i, /^gpt-4o$/i, /^gpt-5-mini$/i],
+  google: [/^gemini-2\.5-flash$/i, /^gemini-2\.5-pro$/i, /^gemini-2\.0-flash$/i],
+  openrouter: [
+    /^anthropic\/claude-sonnet/i,
+    /^openai\/gpt-4o-mini/i,
+    /^google\/gemini-2\.5-flash$/i,
+  ],
+}
 
 const NAV_SECTIONS = [
   { id: 'providers', label: 'Providers' },
@@ -54,6 +111,13 @@ const NAV_SECTIONS = [
   { id: 'chat-backup', label: 'Chat backup' },
   { id: 'permissions', label: 'Permissions' },
 ] as const
+
+const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
+  { value: 'system', label: 'Auto' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
 const DRIVE_BACKUP_CONNECTED_KEY = 'browser-agent.drive-backup-connected'
 
 type KeyProviderId = string
@@ -92,6 +156,21 @@ function modelLabel(model: {
   return tags.length > 0 ? `${model.name} (${tags.join(', ')})` : model.name
 }
 
+function pickRecommendedModels(providerId: string, models: ModelInfo[]): ModelInfo[] {
+  const patterns = RECOMMENDED_MODEL_PATTERNS[providerId]
+  if (patterns) {
+    const picked: ModelInfo[] = []
+    for (const pattern of patterns) {
+      const match = models.find((m) => pattern.test(m.id) && !picked.some((p) => p.id === m.id))
+      if (match) picked.push(match)
+      if (picked.length >= 3) break
+    }
+    if (picked.length > 0) return picked
+  }
+  const toolCapable = models.filter((m) => m.toolCall)
+  return (toolCapable.length > 0 ? toolCapable : models).slice(0, 3)
+}
+
 function ProviderModelPreview({ provider }: { provider: ProviderInfo }) {
   const models = provider.models.slice(0, 5)
   if (models.length === 0) return null
@@ -112,12 +191,18 @@ function ProviderModelPreview({ provider }: { provider: ProviderInfo }) {
 }
 
 export function SettingsView() {
+  const { mode, setMode } = useTheme()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [providerErrors, setProviderErrors] = useState<Record<string, string>>({})
+  const [providerNotices, setProviderNotices] = useState<Record<string, string>>({})
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({})
   const [chatBackupBusy, setChatBackupBusy] = useState(false)
   const [chatBackupMessage, setChatBackupMessage] = useState('')
+  const [chatBackupError, setChatBackupError] = useState<string | null>(null)
   const [driveBackupBusy, setDriveBackupBusy] = useState(false)
   const [driveBackupMessage, setDriveBackupMessage] = useState('')
+  const [driveBackupError, setDriveBackupError] = useState<string | null>(null)
   const [driveBackupConnected, setDriveBackupConnected] = useState(false)
   const [vaultEntries, setVaultEntries] = useState<VaultListEntry[]>([])
   const [providers, setProviders] = useState<ProviderInfo[]>([])
@@ -138,7 +223,7 @@ export function SettingsView() {
   const [probeProviders, setProbeProviders] = useState<Record<string, ProviderInfo>>({})
   const [providerNameDrafts, setProviderNameDrafts] = useState<Record<string, string>>({})
   const [providerHeaderDrafts, setProviderHeaderDrafts] = useState<Record<string, string>>({})
-  const [openProviderId, setOpenProviderId] = useState<string | null>('openai-compatible')
+  const [openProviderId, setOpenProviderId] = useState<string | null>('anthropic')
   const [modelSearch, setModelSearch] = useState<Record<string, string>>({})
   const [selectedModel, setSelectedModel] = useState('')
   const [savingKey, setSavingKey] = useState<string | null>(null)
@@ -148,15 +233,36 @@ export function SettingsView() {
   const [testState, setTestState] = useState<TestState>('idle')
   const [testMessage, setTestMessage] = useState('')
   const [oauthBusy, setOauthBusy] = useState<OAuthProviderId | null>(null)
-  const [oauthPaste, setOauthPaste] = useState<Partial<Record<OAuthProviderId, string>>>({})
-  const [oauthManual, setOauthManual] = useState<Partial<Record<OAuthProviderId, boolean>>>({})
-  const [oauthAuthUrl, setOauthAuthUrl] = useState<Partial<Record<OAuthProviderId, string>>>({})
-  const [oauthMessage, setOauthMessage] = useState<Partial<Record<OAuthProviderId, string>>>({})
   const [compactionDraft, setCompactionDraft] = useState<CompactionConfigType | null>(null)
   const [savingCompaction, setSavingCompaction] = useState(false)
+  const [compactionSaved, setCompactionSaved] = useState(false)
   const [activeSection, setActiveSection] = useState<string>('providers')
   const mainRef = useRef<HTMLElement>(null)
   const driveBackupConfigured = Boolean(chrome.runtime.getManifest().oauth2?.client_id)
+
+  const setProviderError = useCallback((key: string, message: string | null) => {
+    setProviderErrors((prev) => {
+      if (!message) {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: message }
+    })
+  }, [])
+
+  const setProviderNotice = useCallback((key: string, message: string | null) => {
+    setProviderNotices((prev) => {
+      if (!message) {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: message }
+    })
+  }, [])
 
   const applyModelsResponse = useCallback((modelsRes: Awaited<ReturnType<typeof sendRequest>>) => {
     if (modelsRes.type === 'error') {
@@ -173,6 +279,7 @@ export function SettingsView() {
   const refreshModels = useCallback(
     async (providerId: string, opts?: { forceRefresh?: boolean }) => {
       setRefreshingProvider(providerId)
+      setProviderError(providerId, null)
       try {
         const modelsRes = await sendRequest('models.discover', {
           providerId,
@@ -199,7 +306,7 @@ export function SettingsView() {
         setRefreshingProvider(null)
       }
     },
-    [],
+    [setProviderError],
   )
 
   const load = useCallback(async () => {
@@ -225,7 +332,7 @@ export function SettingsView() {
       setConfig(cfg)
       setCompactionDraft(cfg.compaction)
       setOpenProviderId(
-        Object.entries(cfg.provider).find(([, item]) => item.enabled)?.[0] ?? 'openai-compatible',
+        Object.entries(cfg.provider).find(([, item]) => item.enabled)?.[0] ?? 'anthropic',
       )
       setSelectedModel(cfg.model ?? '')
       setBaseURL(
@@ -268,52 +375,12 @@ export function SettingsView() {
       .catch(() => setDriveBackupConnected(false))
   }, [])
 
-  // Sync compaction draft when config changes externally
   useEffect(() => {
     if (config && !savingCompaction) {
       setCompactionDraft(config.compaction)
     }
   }, [config, savingCompaction])
 
-  // Poll vault while a manual OAuth paste UI is open
-  useEffect(() => {
-    const pendingProviders = (Object.keys(oauthManual) as OAuthProviderId[]).filter(
-      (id) => oauthManual[id],
-    )
-    if (pendingProviders.length === 0) return
-
-    let cancelled = false
-    const tick = async () => {
-      try {
-        const vaultRes = await sendRequest('vault.list')
-        if (cancelled || vaultRes.type === 'error') return
-        const entries = ((vaultRes.payload as { entries?: VaultListEntry[] })?.entries ??
-          []) as VaultListEntry[]
-        setVaultEntries(entries)
-        for (const providerId of pendingProviders) {
-          if (hasKey(entries, providerId, 'oauth')) {
-            setOauthManual((prev) => ({ ...prev, [providerId]: false }))
-            setOauthPaste((prev) => ({ ...prev, [providerId]: '' }))
-            setOauthMessage((prev) => ({ ...prev, [providerId]: 'Connected.' }))
-            if (config?.provider[providerId]?.enabled) {
-              void refreshModels(providerId).catch(() => undefined)
-            }
-          }
-        }
-      } catch {
-        // ignore transient errors while polling
-      }
-    }
-
-    const id = window.setInterval(() => void tick(), 2000)
-    void tick()
-    return () => {
-      cancelled = true
-      window.clearInterval(id)
-    }
-  }, [config, oauthManual, refreshModels])
-
-  // Track active section via IntersectionObserver
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
@@ -342,8 +409,10 @@ export function SettingsView() {
           hasCredential: hasAnyCredential(vaultEntries, providerId),
           hasEndpoint: Boolean(
             config.provider[providerId]?.api ??
-            (config.provider[providerId]?.options as { baseURL?: string } | undefined)?.baseURL ??
-            (providerId === 'openai-compatible' ? baseURL.trim() : customURLs[providerId]?.trim()),
+              (config.provider[providerId]?.options as { baseURL?: string } | undefined)?.baseURL ??
+              (providerId === 'openai-compatible'
+                ? baseURL.trim()
+                : customURLs[providerId]?.trim()),
           ),
         },
       ]),
@@ -351,22 +420,48 @@ export function SettingsView() {
     return listEnabledModelGroups(config, providers, { connections })
   }, [baseURL, config, customURLs, providers, vaultEntries])
 
+  const readiness = useMemo(() => {
+    const connectedCount = KEY_PROVIDERS.filter((p) => {
+      if (p.id === 'openai-compatible') {
+        const url =
+          config?.provider[p.id]?.api ??
+          (config?.provider[p.id]?.options as { baseURL?: string } | undefined)?.baseURL ??
+          ''
+        return Boolean(url.trim())
+      }
+      return hasAnyCredential(vaultEntries, p.id)
+    }).length
+    const customConnectedCount = Object.entries(config?.provider ?? {}).filter(
+      ([id, p]) =>
+        !KEY_PROVIDERS.some((b) => b.id === id) &&
+        Boolean(p.api ?? (p.options as { baseURL?: string } | undefined)?.baseURL),
+    ).length
+    const enabledModelCount = modelOptions.reduce((sum, group) => sum + group.models.length, 0)
+    return {
+      connectedProviders: connectedCount + customConnectedCount,
+      enabledModels: enabledModelCount,
+      defaultModel: selectedModel || null,
+    }
+  }, [config, modelOptions, selectedModel, vaultEntries])
+
   function readHeaderDraft(raw: string): Record<string, string> {
     if (!raw.trim()) return {}
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch {
-      throw new Error('Headers must be valid JSON with string values.')
+      throw new Error(
+        'Invalid JSON in Request headers.\nCheck for missing quotes or trailing commas.\nHow to fix: Enter a JSON object like {"X-Custom-Header": "value"}, or clear the field.',
+      )
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Headers must be a JSON object with string values.')
+      throw new Error('Request headers must be a JSON object with string values.')
     }
     const headers: Record<string, string> = {}
     for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof value !== 'string') throw new Error(`Header “${name}” must be a string.`)
       if (/^(authorization|proxy-authorization|x-api-key|api-key|x-auth-token)$/i.test(name)) {
-        throw new Error(`Store secret header “${name}” in a credential field instead.`)
+        throw new Error(`Store secret header “${name}” in the API key field instead.`)
       }
       headers[name] = value
     }
@@ -379,7 +474,8 @@ export function SettingsView() {
     draftKey = providerId,
   ) {
     setTestingProvider(draftKey)
-    setError(null)
+    setProviderError(draftKey, null)
+    setProviderNotice(draftKey, null)
     try {
       const response = await sendRequest('provider.test', { providerId, ...draft })
       if (response.type === 'error') {
@@ -387,7 +483,11 @@ export function SettingsView() {
       }
       const result = response.payload as { provider: ProviderInfo }
       setProbeProviders((prev) => ({ ...prev, [draftKey]: result.provider }))
-      setCustomProbe(draftKey === 'custom-draft' ? result.provider : null)
+      if (draftKey === 'custom-draft') setCustomProbe(result.provider)
+      setProviderNotice(
+        draftKey,
+        `Test succeeded (${result.provider.models.length} models found). Click "Verify & connect" to save.`,
+      )
     } catch (err) {
       setProbeProviders((prev) => {
         const next = { ...prev }
@@ -395,7 +495,7 @@ export function SettingsView() {
         return next
       })
       if (draftKey === 'custom-draft') setCustomProbe(null)
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(draftKey, err instanceof Error ? err.message : String(err))
     } finally {
       setTestingProvider(null)
     }
@@ -407,7 +507,8 @@ export function SettingsView() {
     draftKey = providerId,
   ): Promise<boolean> {
     setSavingKey(draftKey)
-    setError(null)
+    setProviderError(draftKey, null)
+    setProviderNotice(draftKey, null)
     try {
       const response = await sendRequest('provider.connect', { providerId, ...draft })
       if (response.type === 'error') {
@@ -434,10 +535,19 @@ export function SettingsView() {
         delete next[draftKey]
         return next
       })
-      setCustomProbe(null)
+      if (draftKey === 'custom-draft') setCustomProbe(null)
+      const enabledNow = Object.values(result.config.provider[providerId]?.models ?? {}).filter(
+        (m) => m.enabled,
+      ).length
+      setProviderNotice(
+        draftKey,
+        enabledNow > 0
+          ? `Connected and enabled. ${enabledNow} model${enabledNow === 1 ? '' : 's'} active.`
+          : `Connected! ${result.provider.models.length} models discovered — enable at least one model below to use in Chat.`,
+      )
       return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(draftKey, err instanceof Error ? err.message : String(err))
       return false
     } finally {
       setSavingKey(null)
@@ -446,7 +556,7 @@ export function SettingsView() {
 
   async function toggleProvider(providerId: string, enabled: boolean) {
     if (!config) return
-    setError(null)
+    setProviderError(providerId, null)
     const clearsDefault = !enabled && config.model?.startsWith(`${providerId}/`)
     try {
       const response = await sendRequest('config.set', {
@@ -474,12 +584,12 @@ export function SettingsView() {
           ? hasAnyCredential(vaultEntries, providerId)
           : Boolean(
               next.provider[providerId]?.api ??
-              (next.provider[providerId]?.options as { baseURL?: string } | undefined)?.baseURL,
+                (next.provider[providerId]?.options as { baseURL?: string } | undefined)?.baseURL,
             )
         if (connected) await refreshModels(providerId, { forceRefresh: false })
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(providerId, err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -489,10 +599,11 @@ export function SettingsView() {
     if (!model) return
     const ref = `${provider.id}/${model.id}`
     const clearsDefault = !enabled && config.model === ref
-    setError(null)
+    const setsFirstDefault = enabled && !config.model?.trim()
+    setProviderError(provider.id, null)
     try {
       const response = await sendRequest('config.set', {
-        model: clearsDefault ? null : undefined,
+        model: clearsDefault ? null : setsFirstDefault ? ref : undefined,
         provider: {
           [provider.id]: {
             models: {
@@ -508,10 +619,44 @@ export function SettingsView() {
       if (response.type === 'error') {
         throw new Error(String((response.payload as { message?: string })?.message))
       }
-      setConfig(response.payload as AppConfigType)
+      const updated = response.payload as AppConfigType
+      setConfig(updated)
       if (clearsDefault) setSelectedModel('')
+      else if (setsFirstDefault) setSelectedModel(ref)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(provider.id, err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function enableRecommendedModels(provider: ProviderInfo) {
+    if (!config) return
+    const recommended = pickRecommendedModels(provider.id, provider.models)
+    if (recommended.length === 0) return
+    const models = Object.fromEntries(
+      recommended.map((model) => [
+        model.id,
+        { enabled: true, name: model.name, tool_call: model.toolCall },
+      ]),
+    )
+    const firstRef = `${provider.id}/${recommended[0]!.id}`
+    const setsFirstDefault = !config.model?.trim()
+    setProviderError(provider.id, null)
+    try {
+      const response = await sendRequest('config.set', {
+        model: setsFirstDefault ? firstRef : undefined,
+        provider: { [provider.id]: { models } },
+      })
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      setConfig(response.payload as AppConfigType)
+      if (setsFirstDefault) setSelectedModel(firstRef)
+      setProviderNotice(
+        provider.id,
+        `Enabled ${recommended.map((m) => m.name).join(', ')}${setsFirstDefault ? ' and set default model.' : '.'}`,
+      )
+    } catch (err) {
+      setProviderError(provider.id, err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -524,7 +669,7 @@ export function SettingsView() {
         { enabled, name: model.name, tool_call: model.toolCall },
       ]),
     )
-    setError(null)
+    setProviderError(provider.id, null)
     try {
       const response = await sendRequest('config.set', {
         model: clearsDefault ? null : undefined,
@@ -536,7 +681,7 @@ export function SettingsView() {
       setConfig(response.payload as AppConfigType)
       if (clearsDefault) setSelectedModel('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(provider.id, err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -546,7 +691,7 @@ export function SettingsView() {
     effort: ReasoningEffortType | '',
   ) {
     if (!config) return
-    setError(null)
+    setProviderError(provider.id, null)
     try {
       const response = await sendRequest('config.set', {
         provider: {
@@ -564,7 +709,7 @@ export function SettingsView() {
       }
       setConfig(response.payload as AppConfigType)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(provider.id, err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -572,23 +717,29 @@ export function SettingsView() {
     const id = customDraft.id.trim().toLowerCase()
     const api = customDraft.api.trim()
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) {
-      setError('Provider ID must use lowercase letters, numbers, dots, dashes, or underscores.')
+      setProviderError(
+        'custom-draft',
+        'Invalid Provider ID.\nHow to fix: Use lowercase letters, numbers, dots, dashes, or underscores (for example, ollama or vllm).',
+      )
       return
     }
     if (KEY_PROVIDERS.some((provider) => provider.id === id)) {
-      setError('That provider ID is reserved by a built-in provider.')
+      setProviderError('custom-draft', `Provider ID “${id}” is reserved by a built-in provider.`)
       return
     }
     if (!api) {
-      setError('A base URL is required for a custom or local provider.')
+      setProviderError(
+        'custom-draft',
+        'Base URL is required.\nHow to fix: Enter an OpenAI-compatible URL ending in /v1 (for example, http://127.0.0.1:11434/v1).',
+      )
       return
     }
-    setError(null)
+    setProviderError('custom-draft', null)
     let headers: Record<string, string>
     try {
       headers = readHeaderDraft(customDraft.headers)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError('custom-draft', err instanceof Error ? err.message : String(err))
       return
     }
     await testProviderConnection(
@@ -600,31 +751,48 @@ export function SettingsView() {
 
   async function saveCustomProvider() {
     const id = customDraft.id.trim().toLowerCase()
+    const api = customDraft.api.trim()
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) {
+      setProviderError(
+        'custom-draft',
+        'Invalid Provider ID.\nHow to fix: Use lowercase letters, numbers, dots, dashes, or underscores (for example, ollama).',
+      )
+      return
+    }
+    if (KEY_PROVIDERS.some((provider) => provider.id === id)) {
+      setProviderError('custom-draft', `Provider ID “${id}” is reserved by a built-in provider.`)
+      return
+    }
+    if (!api) {
+      setProviderError('custom-draft', 'Base URL is required for a custom provider.')
+      return
+    }
     let headers: Record<string, string>
     try {
       headers = readHeaderDraft(customDraft.headers)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError('custom-draft', err instanceof Error ? err.message : String(err))
       return
     }
     const connected = await connectProvider(
       id,
       {
         name: customDraft.name.trim() || id,
-        api: customDraft.api.trim(),
+        api,
         secret: customDraft.secret,
         headers,
       },
       'custom-draft',
     )
     if (connected) {
-      setCustomURLs((prev) => ({ ...prev, [id]: customDraft.api.trim() }))
+      setCustomURLs((prev) => ({ ...prev, [id]: api }))
       setCustomDraft({ id: '', name: '', api: '', secret: '', headers: '' })
+      setOpenProviderId(id)
     }
   }
 
   async function deleteKey(providerId: string, type: 'api' | 'oauth' = 'api') {
-    setError(null)
+    setProviderError(providerId, null)
     try {
       const response = await sendRequest('vault.delete', { providerId, type })
       if (response.type === 'error') {
@@ -633,6 +801,7 @@ export function SettingsView() {
       const entries = ((response.payload as { entries?: VaultListEntry[] })?.entries ??
         []) as VaultListEntry[]
       setVaultEntries(entries)
+      setProviderNotice(providerId, 'API key removed.')
       if (
         config?.model?.startsWith(`${providerId}/`) &&
         !entries.some((entry) => entry.providerId === providerId)
@@ -644,82 +813,13 @@ export function SettingsView() {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  async function connectOAuth(providerId: OAuthProviderId) {
-    setOauthBusy(providerId)
-    setError(null)
-    setOauthMessage((prev) => ({ ...prev, [providerId]: '' }))
-    try {
-      const response = await sendRequest('oauth.connect', { providerId })
-      if (response.type === 'error') {
-        throw new Error(String((response.payload as { message?: string })?.message))
-      }
-      const result = response.payload as {
-        ok?: boolean
-        connected?: boolean
-        entries?: VaultListEntry[]
-        authUrl?: string
-        manual?: boolean
-      }
-      if (result.entries) setVaultEntries(result.entries)
-      if (result.connected) {
-        setOauthManual((prev) => ({ ...prev, [providerId]: false }))
-        setOauthPaste((prev) => ({ ...prev, [providerId]: '' }))
-        setOauthMessage((prev) => ({ ...prev, [providerId]: 'Connected.' }))
-        if (config?.provider[providerId]?.enabled) {
-          await refreshModels(providerId)
-        }
-        return
-      }
-      if (result.manual) {
-        setOauthManual((prev) => ({ ...prev, [providerId]: true }))
-        if (result.authUrl) {
-          setOauthAuthUrl((prev) => ({ ...prev, [providerId]: result.authUrl }))
-        }
-        setOauthMessage((prev) => ({
-          ...prev,
-          [providerId]:
-            'Complete sign-in in the opened tab. If it does not finish automatically, paste the authorization code below.',
-        }))
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setOauthBusy(null)
-    }
-  }
-
-  async function completeOAuth(providerId: OAuthProviderId) {
-    const code = oauthPaste[providerId]?.trim()
-    if (!code) return
-    setOauthBusy(providerId)
-    setError(null)
-    try {
-      const response = await sendRequest('oauth.complete', { providerId, code })
-      if (response.type === 'error') {
-        throw new Error(String((response.payload as { message?: string })?.message))
-      }
-      const result = response.payload as { entries?: VaultListEntry[] }
-      if (result.entries) setVaultEntries(result.entries)
-      setOauthManual((prev) => ({ ...prev, [providerId]: false }))
-      setOauthPaste((prev) => ({ ...prev, [providerId]: '' }))
-      setOauthMessage((prev) => ({ ...prev, [providerId]: 'Connected.' }))
-      if (config?.provider[providerId]?.enabled) {
-        await refreshModels(providerId)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setOauthBusy(null)
+      setProviderError(providerId, err instanceof Error ? err.message : String(err))
     }
   }
 
   async function disconnectOAuth(providerId: OAuthProviderId) {
     setOauthBusy(providerId)
-    setError(null)
+    setProviderError(providerId, null)
     try {
       const response = await sendRequest('oauth.disconnect', { providerId })
       if (response.type === 'error') {
@@ -737,16 +837,16 @@ export function SettingsView() {
           setSelectedModel('')
         }
       }
-      setOauthMessage((prev) => ({ ...prev, [providerId]: 'Disconnected.' }))
+      setProviderNotice(providerId, 'Legacy OAuth session disconnected. You can now connect with an API key.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setProviderError(providerId, err instanceof Error ? err.message : String(err))
     } finally {
       setOauthBusy(null)
     }
   }
 
   async function clearAllKeys() {
-    if (!window.confirm('Remove all stored API keys?')) return
+    if (!window.confirm('Remove all stored API keys and OAuth sessions?')) return
     setError(null)
     try {
       const response = await sendRequest('vault.clear')
@@ -789,6 +889,7 @@ export function SettingsView() {
   async function exportChatBackup() {
     setChatBackupBusy(true)
     setChatBackupMessage('')
+    setChatBackupError(null)
     try {
       const response = await sendRequest('chat-backup.export')
       if (response.type === 'error') {
@@ -807,7 +908,7 @@ export function SettingsView() {
         'Backup downloaded. Keep it somewhere safe; it contains your chat history.',
       )
     } catch (err) {
-      setChatBackupMessage(err instanceof Error ? err.message : String(err))
+      setChatBackupError(err instanceof Error ? err.message : String(err))
     } finally {
       setChatBackupBusy(false)
     }
@@ -816,6 +917,7 @@ export function SettingsView() {
   async function importChatBackup(file: File, input: HTMLInputElement) {
     setChatBackupBusy(true)
     setChatBackupMessage('')
+    setChatBackupError(null)
     try {
       const backup = JSON.parse(await file.text()) as unknown
       const response = await sendRequest('chat-backup.import', { backup })
@@ -830,7 +932,7 @@ export function SettingsView() {
       channel.postMessage({ type: 'restored' })
       channel.close()
     } catch (err) {
-      setChatBackupMessage(err instanceof Error ? err.message : String(err))
+      setChatBackupError(err instanceof Error ? err.message : String(err))
     } finally {
       input.value = ''
       setChatBackupBusy(false)
@@ -840,6 +942,7 @@ export function SettingsView() {
   async function runDriveBackupAction(action: 'connect' | 'save' | 'restore' | 'disconnect') {
     setDriveBackupBusy(true)
     setDriveBackupMessage('')
+    setDriveBackupError(null)
     try {
       const type = `drive-backup.${action}` as const
       const response = await sendRequest(type)
@@ -878,7 +981,7 @@ export function SettingsView() {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (message.includes('Reconnect Google Drive')) setDriveBackupConnected(false)
-      setDriveBackupMessage(message)
+      setDriveBackupError(message)
     } finally {
       setDriveBackupBusy(false)
     }
@@ -887,7 +990,6 @@ export function SettingsView() {
   async function testModel() {
     setTestState('testing')
     setTestMessage('')
-    setError(null)
     try {
       const response = await sendRequest(
         'model.test',
@@ -899,7 +1001,7 @@ export function SettingsView() {
       const result = response.payload as { ok: boolean; text?: string; error?: string }
       if (result.ok) {
         setTestState('ok')
-        setTestMessage(result.text ? `Response: ${result.text}` : 'Model responded successfully.')
+        setTestMessage(result.text ? `Model replied: ${result.text}` : 'Model responded successfully.')
       } else {
         setTestState('error')
         setTestMessage(result.error ?? 'Model test failed.')
@@ -913,6 +1015,7 @@ export function SettingsView() {
   async function saveCompaction() {
     if (!config || !compactionDraft) return
     setSavingCompaction(true)
+    setCompactionSaved(false)
     setError(null)
     try {
       const response = await sendRequest('config.set', { compaction: compactionDraft })
@@ -920,6 +1023,8 @@ export function SettingsView() {
         throw new Error(String((response.payload as { message?: string })?.message))
       }
       setConfig(response.payload as AppConfigType)
+      setCompactionSaved(true)
+      window.setTimeout(() => setCompactionSaved(false), 2400)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -942,13 +1047,28 @@ export function SettingsView() {
   return (
     <div className="settings">
       <div className="settings-header">
-        <h1>Settings</h1>
-        <p className="settings-lede">
-          Bring your own API keys. Secrets stay encrypted in local storage only.
-        </p>
+        <div className="settings-header-copy">
+          <h1>Settings</h1>
+          <p className="settings-lede">
+            Bring your own API keys. Credentials stay encrypted in local browser storage only.
+          </p>
+        </div>
+        <div className="segmented" role="group" aria-label="Appearance theme">
+          {THEME_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`segmented-btn${mode === opt.value ? ' active' : ''}`}
+              aria-pressed={mode === opt.value}
+              onClick={() => setMode(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {error ? <p className="settings-error">{error}</p> : null}
+      {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">
@@ -970,13 +1090,61 @@ export function SettingsView() {
             <div className="settings-section-heading">
               <h2>AI providers</h2>
               <p className="settings-section-desc">
-                Test a connection before saving it. Then choose which models are available in chat.
+                Paste an API key to verify and connect a provider, then enable the models you want
+                available in Chat.
               </p>
+            </div>
+
+            <div className="settings-readiness" role="status">
+              <div className="settings-readiness-item">
+                <span className="settings-readiness-label">Providers</span>
+                <strong
+                  className={
+                    readiness.connectedProviders > 0
+                      ? 'settings-readiness-ok'
+                      : 'settings-readiness-muted'
+                  }
+                >
+                  {readiness.connectedProviders > 0
+                    ? `${readiness.connectedProviders} connected`
+                    : 'None connected'}
+                </strong>
+              </div>
+              <div className="settings-readiness-item">
+                <span className="settings-readiness-label">Chat models</span>
+                <strong
+                  className={
+                    readiness.enabledModels > 0
+                      ? 'settings-readiness-ok'
+                      : readiness.connectedProviders > 0
+                        ? 'settings-readiness-warn'
+                        : 'settings-readiness-muted'
+                  }
+                >
+                  {readiness.enabledModels > 0
+                    ? `${readiness.enabledModels} enabled`
+                    : '0 enabled — pick one below'}
+                </strong>
+              </div>
+              <div className="settings-readiness-item">
+                <span className="settings-readiness-label">Default model</span>
+                <strong
+                  className={
+                    readiness.defaultModel
+                      ? 'settings-readiness-ok'
+                      : 'settings-readiness-muted'
+                  }
+                >
+                  {readiness.defaultModel ?? 'Not set'}
+                </strong>
+              </div>
             </div>
 
             {KEY_PROVIDERS.map((provider) => {
               const configured = hasKey(vaultEntries, provider.id, 'api')
-              const oauthConnected = provider.oauth && hasKey(vaultEntries, provider.id, 'oauth')
+              const legacyOAuth =
+                (provider.id === 'openai' || provider.id === 'anthropic') &&
+                hasKey(vaultEntries, provider.id, 'oauth')
               const anyCred = hasAnyCredential(vaultEntries, provider.id)
               const enabled = config?.provider[provider.id]?.enabled === true
               const savedBaseURL =
@@ -989,6 +1157,9 @@ export function SettingsView() {
               const discovered = providers.find((item) => item.id === provider.id)
               const verified = probeProviders[provider.id]
               const providerDiscovery = discovery[provider.id]
+              const cardError = providerErrors[provider.id]
+              const cardNotice = providerNotices[provider.id]
+              const isOpen = openProviderId === provider.id
               const query = (modelSearch[provider.id] ?? '').trim().toLowerCase()
               const visibleModels =
                 discovered?.models.filter(
@@ -997,29 +1168,101 @@ export function SettingsView() {
                     model.name.toLowerCase().includes(query) ||
                     model.id.toLowerCase().includes(query),
                 ) ?? []
+              const enabledModelCount = Object.values(
+                config?.provider[provider.id]?.models ?? {},
+              ).filter((m) => m.enabled).length
+
+              const buildDraft = () => {
+                const headers = readHeaderDraft(
+                  providerHeaderDrafts[provider.id] ??
+                    (provider.id === 'openai-compatible' ? customHeadersJson : ''),
+                )
+                return {
+                  name:
+                    providerNameDrafts[provider.id] ??
+                    config?.provider[provider.id]?.name ??
+                    provider.label,
+                  api: provider.id === 'openai-compatible' ? baseURL : undefined,
+                  secret: keyInputs[provider.id],
+                  headers,
+                }
+              }
+
+              const canTestOrConnect =
+                (Boolean(keyInputs[provider.id]?.trim()) || configured || legacyOAuth) &&
+                (provider.id !== 'openai-compatible' || Boolean(baseURL.trim()))
+
               return (
-                <div key={provider.id} className="settings-provider">
-                  {/* Step A: Enable */}
+                <div
+                  key={provider.id}
+                  className={`settings-provider${isOpen ? ' settings-provider-open' : ''}${cardError ? ' settings-provider-has-error' : ''}`}
+                >
                   <div className="settings-provider-header">
                     <div className="settings-provider-title">
                       <button
                         type="button"
                         className="settings-provider-summary"
-                        aria-expanded={openProviderId === provider.id}
+                        aria-expanded={isOpen}
                         onClick={() =>
                           setOpenProviderId((current) =>
                             current === provider.id ? null : provider.id,
                           )
                         }
                       >
+                        <span
+                          className={`settings-provider-dot${
+                            connected && enabled
+                              ? ' settings-provider-dot-ok'
+                              : connected
+                                ? ' settings-provider-dot-warn'
+                                : ''
+                          }`}
+                          aria-hidden="true"
+                        />
                         <span className="settings-provider-name">{provider.label}</span>
                         <span className="settings-provider-chevron" aria-hidden="true">
-                          {openProviderId === provider.id ? '−' : '+'}
+                          {isOpen ? '−' : '+'}
                         </span>
                       </button>
                     </div>
                     <div className="settings-provider-badges">
-                      <label className="settings-enable">
+                      {legacyOAuth ? (
+                        <span
+                          className="settings-badge settings-badge-warn"
+                          title="Legacy OAuth token stored — disconnect and use an API key"
+                        >
+                          Legacy OAuth
+                        </span>
+                      ) : null}
+                      {connected && enabled ? (
+                        <span
+                          className={`settings-badge ${enabledModelCount > 0 ? 'settings-badge-ok' : 'settings-badge-warn'}`}
+                        >
+                          {enabledModelCount > 0
+                            ? `${enabledModelCount} model${enabledModelCount === 1 ? '' : 's'}`
+                            : '0 models'}
+                        </span>
+                      ) : (
+                        <span className={`settings-badge ${connected ? 'settings-badge-ok' : ''}`}>
+                          {connected ? 'Connected' : 'Not connected'}
+                        </span>
+                      )}
+                      <label
+                        className={`settings-enable${!connected ? ' settings-enable-needs-key' : ''}`}
+                        title={
+                          connected
+                            ? enabled
+                              ? 'Disable this provider'
+                              : 'Enable this provider'
+                            : 'Connect an API key first to enable this provider'
+                        }
+                        onClick={(event) => {
+                          if (!connected) {
+                            event.preventDefault()
+                            setOpenProviderId(provider.id)
+                          }
+                        }}
+                      >
                         <input
                           type="checkbox"
                           checked={enabled}
@@ -1030,101 +1273,59 @@ export function SettingsView() {
                         />
                         Enabled
                       </label>
-                      {oauthConnected ? (
-                        <span className="settings-badge settings-badge-ok">OAuth</span>
-                      ) : null}
-                      <span className={`settings-badge ${connected ? 'settings-badge-ok' : ''}`}>
-                        {connected ? 'Connected' : 'Not connected'}
-                      </span>
                     </div>
                   </div>
 
-                  {openProviderId === provider.id ? (
-                    <>
-                      {/* Step B: Connect */}
-                      <div className="settings-provider-step">
-                        <span className="settings-step-badge settings-step-badge-muted">B</span>
-                        <div className="settings-step-body">
-                          {'keyHint' in provider && provider.keyHint ? (
-                            <p className="settings-hint">
-                              {provider.keyHint}{' '}
-                              {'keyLink' in provider && provider.keyLink ? (
-                                <a href={provider.keyLink} target="_blank" rel="noreferrer">
-                                  Docs
-                                </a>
-                              ) : null}
+                  {isOpen ? (
+                    <div className="settings-provider-body">
+                      {legacyOAuth ? (
+                        <div className="settings-legacy-oauth" role="status">
+                          <div className="settings-legacy-oauth-copy">
+                            <strong>Legacy OAuth session detected</strong>
+                            <p>
+                              Consumer {provider.id === 'openai' ? 'ChatGPT' : 'Claude'} OAuth
+                              tokens are rejected by the standard API and override API keys while
+                              connected. Disconnect OAuth, then paste an API key below.
                             </p>
-                          ) : null}
-
-                          <div className="settings-field">
-                            <label htmlFor={`provider-name-${provider.id}`}>Provider name</label>
-                            <input
-                              id={`provider-name-${provider.id}`}
-                              className="settings-input"
-                              placeholder={provider.label}
-                              value={
-                                providerNameDrafts[provider.id] ??
-                                config?.provider[provider.id]?.name ??
-                                ''
-                              }
-                              onChange={(event) => {
-                                setProviderNameDrafts((prev) => ({
-                                  ...prev,
-                                  [provider.id]: event.target.value,
-                                }))
-                                setProbeProviders((prev) => {
-                                  const next = { ...prev }
-                                  delete next[provider.id]
-                                  return next
-                                })
-                              }}
-                            />
                           </div>
+                          <button
+                            type="button"
+                            className="settings-btn settings-btn-danger"
+                            disabled={oauthBusy === provider.id}
+                            onClick={() =>
+                              void disconnectOAuth(provider.id as OAuthProviderId)
+                            }
+                          >
+                            {oauthBusy === provider.id ? 'Disconnecting…' : 'Disconnect OAuth'}
+                          </button>
+                        </div>
+                      ) : null}
 
-                          {provider.id === 'openai-compatible' ? (
-                            <div className="settings-field">
-                              <label htmlFor="base-url">Base URL</label>
-                              <input
-                                id="base-url"
-                                className="settings-input"
-                                type="url"
-                                placeholder="http://127.0.0.1:11434/v1"
-                                value={baseURL}
-                                onChange={(e) => {
-                                  setBaseURL(e.target.value)
-                                  setProbeProviders((prev) => {
-                                    const next = { ...prev }
-                                    delete next[provider.id]
-                                    return next
-                                  })
-                                }}
-                              />
-                              <p className="settings-hint">
-                                Test checks <code>{'{URL}/models'}</code> and sends a short request.
-                                It will not save until the test succeeds.
-                              </p>
-                            </div>
+                      <div className="settings-provider-block">
+                        <p className="settings-hint">
+                          {provider.keyHint}{' '}
+                          {provider.keyLink ? (
+                            <a href={provider.keyLink} target="_blank" rel="noreferrer">
+                              Get key at {provider.keyLinkLabel ?? provider.keyLink}
+                            </a>
                           ) : null}
+                        </p>
+                        {provider.authNote ? (
+                          <p className="settings-hint settings-auth-note">{provider.authNote}</p>
+                        ) : null}
 
-                          <details className="settings-advanced">
-                            <summary>Advanced connection options</summary>
-                            <label htmlFor={`provider-headers-${provider.id}`}>
-                              Request headers
-                            </label>
-                            <textarea
-                              id={`provider-headers-${provider.id}`}
-                              className="settings-input settings-textarea"
-                              rows={4}
-                              placeholder={'{\n  "X-Custom-Header": "value"\n}'}
-                              value={
-                                providerHeaderDrafts[provider.id] ??
-                                (provider.id === 'openai-compatible' ? customHeadersJson : '')
-                              }
-                              onChange={(event) => {
-                                setProviderHeaderDrafts((prev) => ({
-                                  ...prev,
-                                  [provider.id]: event.target.value,
-                                }))
+                        {provider.id === 'openai-compatible' ? (
+                          <div className="settings-field">
+                            <label htmlFor="base-url">Base URL</label>
+                            <input
+                              id="base-url"
+                              className="settings-input"
+                              type="url"
+                              placeholder="http://127.0.0.1:11434/v1"
+                              value={baseURL}
+                              onChange={(e) => {
+                                setBaseURL(e.target.value)
+                                setProviderError(provider.id, null)
                                 setProbeProviders((prev) => {
                                   const next = { ...prev }
                                   delete next[provider.id]
@@ -1133,112 +1334,28 @@ export function SettingsView() {
                               }}
                             />
                             <p className="settings-hint">
-                              Optional JSON object. Put secret values in the API key field.
+                              Must end with <code>/v1</code> and expose <code>/models</code> and{' '}
+                              <code>/chat/completions</code>.
                             </p>
-                          </details>
+                          </div>
+                        ) : null}
 
-                          {provider.oauth ? (
-                            <div className="settings-oauth">
-                              <div className="settings-oauth-title">
-                                Sign in with {provider.oauthLabel}
-                              </div>
-                              <p className="settings-hint">
-                                Optional OAuth alongside a BYOK API key. OAuth is preferred when
-                                both are set.
-                              </p>
-                              <div className="settings-row">
-                                {oauthConnected ? (
-                                  <button
-                                    type="button"
-                                    className="settings-btn settings-btn-danger"
-                                    disabled={oauthBusy === provider.id}
-                                    onClick={() => void disconnectOAuth(provider.id)}
-                                  >
-                                    {oauthBusy === provider.id
-                                      ? 'Working…'
-                                      : `Disconnect ${provider.oauthLabel}`}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="settings-btn settings-btn-primary"
-                                    disabled={oauthBusy === provider.id}
-                                    onClick={() => void connectOAuth(provider.id)}
-                                  >
-                                    {oauthBusy === provider.id
-                                      ? 'Connecting…'
-                                      : `Connect ${provider.oauthLabel}`}
-                                  </button>
-                                )}
-                              </div>
-                              {oauthMessage[provider.id] ? (
-                                <p className="settings-hint">{oauthMessage[provider.id]}</p>
-                              ) : null}
-                              {oauthManual[provider.id] ? (
-                                <>
-                                  {oauthAuthUrl[provider.id] ? (
-                                    <p className="settings-hint">
-                                      If the tab did not open,{' '}
-                                      <a
-                                        href={oauthAuthUrl[provider.id]}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                      >
-                                        open sign-in
-                                      </a>
-                                      .
-                                    </p>
-                                  ) : null}
-                                  <div className="settings-field">
-                                    <label htmlFor={`oauth-code-${provider.id}`}>
-                                      Authorization code
-                                    </label>
-                                    <input
-                                      id={`oauth-code-${provider.id}`}
-                                      className="settings-input"
-                                      type="text"
-                                      autoComplete="off"
-                                      placeholder="Paste code or callback URL"
-                                      value={oauthPaste[provider.id] ?? ''}
-                                      onChange={(e) =>
-                                        setOauthPaste((prev) => ({
-                                          ...prev,
-                                          [provider.id]: e.target.value,
-                                        }))
-                                      }
-                                    />
-                                  </div>
-                                  <div className="settings-row">
-                                    <button
-                                      type="button"
-                                      className="settings-btn settings-btn-primary"
-                                      disabled={
-                                        !oauthPaste[provider.id]?.trim() ||
-                                        oauthBusy === provider.id
-                                      }
-                                      onClick={() => void completeOAuth(provider.id)}
-                                    >
-                                      Complete sign-in
-                                    </button>
-                                  </div>
-                                </>
-                              ) : null}
-                            </div>
-                          ) : null}
-
-                          <div className="settings-field">
-                            <label htmlFor={`key-${provider.id}`}>API key</label>
+                        <div className="settings-field">
+                          <label htmlFor={`key-${provider.id}`}>
+                            API key
+                            {configured ? (
+                              <span className="settings-field-saved">Saved in local vault</span>
+                            ) : null}
+                          </label>
+                          <div className="settings-key-input-wrap">
                             <input
                               id={`key-${provider.id}`}
                               className="settings-input"
-                              type="password"
+                              type={revealedKeys[provider.id] ? 'text' : 'password'}
                               autoComplete="off"
+                              spellCheck={false}
                               placeholder={
-                                configured
-                                  ? 'Enter new key to replace'
-                                  : provider.id === 'google'
-                                    ? 'AIza…'
-                                    : 'sk-…'
+                                configured ? 'Paste a new key to replace saved key' : provider.placeholder
                               }
                               value={keyInputs[provider.id] ?? ''}
                               onChange={(e) => {
@@ -1246,6 +1363,7 @@ export function SettingsView() {
                                   ...prev,
                                   [provider.id]: e.target.value,
                                 }))
+                                setProviderError(provider.id, null)
                                 setProbeProviders((prev) => {
                                   const next = { ...prev }
                                   delete next[provider.id]
@@ -1253,242 +1371,317 @@ export function SettingsView() {
                                 })
                               }}
                             />
+                            <button
+                              type="button"
+                              className="settings-reveal-btn"
+                              onClick={() =>
+                                setRevealedKeys((prev) => ({
+                                  ...prev,
+                                  [provider.id]: !prev[provider.id],
+                                }))
+                              }
+                            >
+                              {revealedKeys[provider.id] ? 'Hide' : 'Show'}
+                            </button>
                           </div>
+                        </div>
 
+                        <details className="settings-advanced">
+                          <summary>Advanced options (custom display name &amp; headers)</summary>
+                          <div className="settings-advanced-body">
+                            <div className="settings-field">
+                              <label htmlFor={`provider-name-${provider.id}`}>Display name</label>
+                              <input
+                                id={`provider-name-${provider.id}`}
+                                className="settings-input"
+                                placeholder={provider.label}
+                                value={
+                                  providerNameDrafts[provider.id] ??
+                                  config?.provider[provider.id]?.name ??
+                                  ''
+                                }
+                                onChange={(event) => {
+                                  setProviderNameDrafts((prev) => ({
+                                    ...prev,
+                                    [provider.id]: event.target.value,
+                                  }))
+                                }}
+                              />
+                            </div>
+                            <div className="settings-field">
+                              <label htmlFor={`provider-headers-${provider.id}`}>
+                                Request headers (JSON)
+                              </label>
+                              <textarea
+                                id={`provider-headers-${provider.id}`}
+                                className="settings-input settings-textarea"
+                                rows={3}
+                                placeholder={'{\n  "X-Custom-Header": "value"\n}'}
+                                value={
+                                  providerHeaderDrafts[provider.id] ??
+                                  (provider.id === 'openai-compatible' ? customHeadersJson : '')
+                                }
+                                onChange={(event) => {
+                                  setProviderHeaderDrafts((prev) => ({
+                                    ...prev,
+                                    [provider.id]: event.target.value,
+                                  }))
+                                }}
+                              />
+                              <p className="settings-hint">
+                                Optional JSON object. Keep secret tokens in the API key field.
+                              </p>
+                            </div>
+                          </div>
+                        </details>
+
+                        <div className="settings-row">
+                          <button
+                            type="button"
+                            className="settings-btn settings-btn-primary"
+                            disabled={
+                              !canTestOrConnect ||
+                              savingKey === provider.id ||
+                              testingProvider === provider.id
+                            }
+                            onClick={() => {
+                              try {
+                                void connectProvider(provider.id, buildDraft())
+                              } catch (err) {
+                                setProviderError(
+                                  provider.id,
+                                  err instanceof Error ? err.message : String(err),
+                                )
+                              }
+                            }}
+                          >
+                            {savingKey === provider.id
+                              ? 'Verifying & saving…'
+                              : configured
+                                ? 'Verify & update'
+                                : 'Verify & connect'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="settings-btn"
+                            disabled={
+                              !canTestOrConnect ||
+                              testingProvider === provider.id ||
+                              savingKey === provider.id
+                            }
+                            onClick={() => {
+                              try {
+                                void testProviderConnection(provider.id, buildDraft())
+                              } catch (err) {
+                                setProviderError(
+                                  provider.id,
+                                  err instanceof Error ? err.message : String(err),
+                                )
+                              }
+                            }}
+                          >
+                            {testingProvider === provider.id ? 'Testing…' : 'Test only'}
+                          </button>
+
+                          {configured ? (
+                            <button
+                              type="button"
+                              className="settings-btn settings-btn-danger"
+                              onClick={() => void deleteKey(provider.id, 'api')}
+                            >
+                              Remove key
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {cardError ? (
+                          <ErrorBanner
+                            message={cardError}
+                            onDismiss={() => setProviderError(provider.id, null)}
+                          />
+                        ) : null}
+
+                        {cardNotice ? (
+                          <p className="settings-success" role="status">
+                            {cardNotice}
+                          </p>
+                        ) : null}
+
+                        {verified ? <ProviderModelPreview provider={verified} /> : null}
+                      </div>
+
+                      <div className="settings-provider-block settings-provider-models-block">
+                        <div className="settings-models-header">
+                          <h3>Models</h3>
                           <div className="settings-row">
                             <button
                               type="button"
-                              className="settings-btn settings-btn-primary"
+                              className="settings-btn settings-btn-sm"
                               disabled={
-                                (!keyInputs[provider.id]?.trim() &&
-                                  !configured &&
-                                  !oauthConnected) ||
-                                (provider.id === 'openai-compatible' && !baseURL.trim()) ||
-                                testingProvider === provider.id
+                                !enabled || !connected || refreshingProvider === provider.id
                               }
-                              onClick={() => {
-                                let headers: Record<string, string>
-                                try {
-                                  headers = readHeaderDraft(
-                                    providerHeaderDrafts[provider.id] ??
-                                      (provider.id === 'openai-compatible'
-                                        ? customHeadersJson
-                                        : ''),
-                                  )
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : String(err))
-                                  return
-                                }
-                                void testProviderConnection(provider.id, {
-                                  name:
-                                    providerNameDrafts[provider.id] ??
-                                    config?.provider[provider.id]?.name ??
-                                    provider.label,
-                                  api: provider.id === 'openai-compatible' ? baseURL : undefined,
-                                  secret: keyInputs[provider.id],
-                                  headers,
-                                })
-                              }}
+                              onClick={() =>
+                                void refreshModels(provider.id).catch((err) =>
+                                  setProviderError(
+                                    provider.id,
+                                    err instanceof Error ? err.message : String(err),
+                                  ),
+                                )
+                              }
                             >
-                              {testingProvider === provider.id ? 'Testing…' : 'Test and discover'}
+                              {refreshingProvider === provider.id
+                                ? 'Refreshing…'
+                                : discovered
+                                  ? 'Refresh'
+                                  : 'Discover models'}
                             </button>
-                            {verified ? (
-                              <button
-                                type="button"
-                                className="settings-btn settings-btn-primary"
-                                disabled={savingKey === provider.id}
-                                onClick={() => {
-                                  let headers: Record<string, string>
-                                  try {
-                                    headers = readHeaderDraft(
-                                      providerHeaderDrafts[provider.id] ??
-                                        (provider.id === 'openai-compatible'
-                                          ? customHeadersJson
-                                          : ''),
-                                    )
-                                  } catch (err) {
-                                    setError(err instanceof Error ? err.message : String(err))
-                                    return
-                                  }
-                                  void connectProvider(provider.id, {
-                                    name:
-                                      providerNameDrafts[provider.id] ??
-                                      config?.provider[provider.id]?.name ??
-                                      provider.label,
-                                    api: provider.id === 'openai-compatible' ? baseURL : undefined,
-                                    secret: keyInputs[provider.id],
-                                    headers,
-                                  })
-                                }}
-                              >
-                                {savingKey === provider.id ? 'Connecting…' : 'Save and connect'}
-                              </button>
-                            ) : null}
-                            {configured ? (
-                              <button
-                                type="button"
-                                className="settings-btn settings-btn-danger"
-                                onClick={() => void deleteKey(provider.id, 'api')}
-                              >
-                                Remove key
-                              </button>
+                            {discovered ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="settings-btn settings-btn-sm settings-btn-subtle-accent"
+                                  onClick={() => void enableRecommendedModels(discovered)}
+                                >
+                                  Enable recommended
+                                </button>
+                                <button
+                                  type="button"
+                                  className="settings-btn settings-btn-sm"
+                                  onClick={() => void setAllModelsEnabled(discovered, true)}
+                                >
+                                  Enable all
+                                </button>
+                                <button
+                                  type="button"
+                                  className="settings-btn settings-btn-sm"
+                                  onClick={() => void setAllModelsEnabled(discovered, false)}
+                                >
+                                  Disable all
+                                </button>
+                              </>
                             ) : null}
                           </div>
-                          {verified ? (
-                            <>
-                              <p className="settings-success" role="status">
-                                Connection works. {verified.models.length} models found. Save and
-                                connect to keep this provider.
-                              </p>
-                              <ProviderModelPreview provider={verified} />
-                            </>
-                          ) : null}
                         </div>
-                      </div>
 
-                      {/* Step C: Discover & enable models */}
-                      <div className="settings-provider-step">
-                        <div className="settings-step-body">
+                        {!connected ? (
+                          <p className="settings-hint">
+                            {provider.id === 'openai-compatible'
+                              ? 'Enter a Base URL above and click Verify & connect to load models.'
+                              : 'Paste your API key above and click Verify & connect to load models.'}
+                          </p>
+                        ) : !enabled ? (
+                          <p className="settings-hint">
+                            Turn on <strong>Enabled</strong> in the header above to pick models for
+                            Chat.
+                          </p>
+                        ) : !discovered ? (
+                          <p className="settings-hint">
+                            No models loaded yet. Click <strong>Discover models</strong> to fetch
+                            available models.
+                          </p>
+                        ) : (
                           <div className="settings-models">
-                            <div className="settings-row">
-                              <button
-                                type="button"
-                                className="settings-btn"
-                                disabled={
-                                  !enabled || !connected || refreshingProvider === provider.id
-                                }
-                                onClick={() =>
-                                  void refreshModels(provider.id).catch((err) =>
-                                    setError(err instanceof Error ? err.message : String(err)),
-                                  )
-                                }
-                              >
-                                {refreshingProvider === provider.id
-                                  ? 'Discovering…'
-                                  : discovered
-                                    ? 'Refresh models'
-                                    : 'Discover models'}
-                              </button>
-                              {discovered ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="settings-btn"
-                                    onClick={() => void setAllModelsEnabled(discovered, true)}
-                                  >
-                                    Enable all
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="settings-btn"
-                                    onClick={() => void setAllModelsEnabled(discovered, false)}
-                                  >
-                                    Disable all
-                                  </button>
-                                </>
-                              ) : null}
-                            </div>
-                            {!enabled ? (
-                              <p className="settings-hint">
-                                Enable this provider to discover or use models.
-                              </p>
-                            ) : !connected ? (
-                              <p className="settings-hint">
-                                {provider.id === 'openai-compatible'
-                                  ? 'Save a base URL to connect this provider.'
-                                  : 'Add an API key or OAuth account to connect this provider.'}
-                              </p>
-                            ) : !discovered ? (
-                              <p className="settings-hint">No models discovered yet.</p>
-                            ) : (
-                              <>
-                                <input
-                                  className="settings-input"
-                                  type="search"
-                                  placeholder={`Search ${discovered.models.length} models…`}
-                                  value={modelSearch[provider.id] ?? ''}
-                                  onChange={(event) =>
-                                    setModelSearch((prev) => ({
-                                      ...prev,
-                                      [provider.id]: event.target.value,
-                                    }))
-                                  }
-                                />
-                                <div className="settings-model-list">
-                                  {visibleModels.map((model) => {
-                                    const modelEnabled =
-                                      config?.provider[provider.id]?.models[model.id]?.enabled ===
-                                      true
-                                    const currentEffort =
-                                      config?.provider[provider.id]?.models[model.id]
-                                        ?.reasoning_effort
-                                    return (
-                                      <div className="settings-model-row" key={model.id}>
-                                        <label className="settings-model-check">
-                                          <input
-                                            type="checkbox"
-                                            checked={modelEnabled}
-                                            onChange={(event) =>
-                                              void setModelEnabled(
+                            <input
+                              className="settings-input"
+                              type="search"
+                              placeholder={`Filter ${discovered.models.length} models…`}
+                              value={modelSearch[provider.id] ?? ''}
+                              onChange={(event) =>
+                                setModelSearch((prev) => ({
+                                  ...prev,
+                                  [provider.id]: event.target.value,
+                                }))
+                              }
+                            />
+                            <div className="settings-model-list">
+                              {visibleModels.map((model) => {
+                                const modelRef = `${provider.id}/${model.id}`
+                                const modelEnabled =
+                                  config?.provider[provider.id]?.models[model.id]?.enabled === true
+                                const isDefault = selectedModel === modelRef
+                                const currentEffort =
+                                  config?.provider[provider.id]?.models[model.id]?.reasoning_effort
+                                return (
+                                  <div className="settings-model-row" key={model.id}>
+                                    <label className="settings-model-check">
+                                      <input
+                                        type="checkbox"
+                                        checked={modelEnabled}
+                                        onChange={(event) =>
+                                          void setModelEnabled(
+                                            discovered,
+                                            model.id,
+                                            event.target.checked,
+                                          )
+                                        }
+                                      />
+                                      <span title={model.id}>{modelLabel(model)}</span>
+                                    </label>
+                                    {modelEnabled ? (
+                                      <div className="settings-model-controls">
+                                        {isDefault ? (
+                                          <span className="settings-default-pill">Default</span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            className="settings-default-btn"
+                                            onClick={() => void saveModel(modelRef)}
+                                          >
+                                            Set default
+                                          </button>
+                                        )}
+                                        <div className="settings-model-effort">
+                                          <label
+                                            className="settings-model-effort-label"
+                                            htmlFor={`effort-${provider.id}-${model.id}`}
+                                          >
+                                            Thinking
+                                          </label>
+                                          <select
+                                            id={`effort-${provider.id}-${model.id}`}
+                                            className="settings-select settings-effort-select"
+                                            value={currentEffort ?? ''}
+                                            onChange={(e) =>
+                                              void setModelReasoningEffort(
                                                 discovered,
                                                 model.id,
-                                                event.target.checked,
+                                                e.target.value as ReasoningEffortType | '',
                                               )
                                             }
-                                          />
-                                          <span title={model.id}>{modelLabel(model)}</span>
-                                        </label>
-                                        {modelEnabled ? (
-                                          <div className="settings-model-effort">
-                                            <label
-                                              className="settings-model-effort-label"
-                                              htmlFor={`effort-${provider.id}-${model.id}`}
-                                            >
-                                              Thinking
-                                            </label>
-                                            <select
-                                              id={`effort-${provider.id}-${model.id}`}
-                                              className="settings-select settings-effort-select"
-                                              value={currentEffort ?? ''}
-                                              onChange={(e) =>
-                                                void setModelReasoningEffort(
-                                                  discovered,
-                                                  model.id,
-                                                  e.target.value as ReasoningEffortType | '',
-                                                )
-                                              }
-                                            >
-                                              <option value="">— default</option>
-                                              <option value="none">none</option>
-                                              <option value="low">low</option>
-                                              <option value="medium">medium</option>
-                                              <option value="high">high</option>
-                                            </select>
-                                          </div>
-                                        ) : null}
+                                          >
+                                            <option value="">Default</option>
+                                            <option value="none">None</option>
+                                            <option value="low">Low</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="high">High</option>
+                                          </select>
+                                        </div>
                                       </div>
-                                    )
-                                  })}
-                                  {visibleModels.length === 0 ? (
-                                    <p className="settings-hint">No models match this search.</p>
-                                  ) : null}
-                                </div>
-                              </>
-                            )}
-                            {providerDiscovery ? (
-                              <p
-                                className={`settings-hint${providerDiscovery.offline ? ' settings-offline' : ''}`}
-                              >
-                                {providerDiscovery.offline
-                                  ? 'Offline — using cached models. '
-                                  : `Discovered ${discovered?.models.length ?? 0} models. `}
-                                {providerDiscovery.error ?? ''}
-                              </p>
-                            ) : null}
+                                    ) : null}
+                                  </div>
+                                )
+                              })}
+                              {visibleModels.length === 0 ? (
+                                <p className="settings-hint settings-empty-search">
+                                  No models match “{modelSearch[provider.id]}”.
+                                </p>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
+                        )}
+                        {providerDiscovery ? (
+                          <p
+                            className={`settings-hint${providerDiscovery.offline ? ' settings-offline' : ''}`}
+                          >
+                            {providerDiscovery.offline
+                              ? 'Using cached model list (offline). '
+                              : `${discovered?.models.length ?? 0} models available. `}
+                            {providerDiscovery.error ?? ''}
+                          </p>
+                        ) : null}
                       </div>
-                    </>
+                    </div>
                   ) : null}
                 </div>
               )
@@ -1498,8 +1691,8 @@ export function SettingsView() {
             <div className="settings-subsection">
               <h3 className="settings-subsection-title">Custom &amp; local providers</h3>
               <p className="settings-hint">
-                Add an OpenAI-compatible endpoint. Nothing is saved until its connection test
-                succeeds.
+                Add Ollama, LM Studio, vLLM, or any OpenAI-compatible gateway. Every connection is
+                verified before saving.
               </p>
               <div className="settings-provider settings-custom-provider-form">
                 <div className="settings-field">
@@ -1511,6 +1704,7 @@ export function SettingsView() {
                     value={customDraft.id}
                     onChange={(event) => {
                       setCustomDraft((prev) => ({ ...prev, id: event.target.value }))
+                      setProviderError('custom-draft', null)
                       setCustomProbe(null)
                     }}
                   />
@@ -1538,6 +1732,7 @@ export function SettingsView() {
                     value={customDraft.api}
                     onChange={(event) => {
                       setCustomDraft((prev) => ({ ...prev, api: event.target.value }))
+                      setProviderError('custom-draft', null)
                       setCustomProbe(null)
                     }}
                   />
@@ -1561,48 +1756,56 @@ export function SettingsView() {
                 </div>
                 <details className="settings-advanced">
                   <summary>Advanced connection options</summary>
-                  <label htmlFor="custom-provider-headers">Request headers</label>
-                  <textarea
-                    id="custom-provider-headers"
-                    className="settings-input settings-textarea"
-                    rows={4}
-                    placeholder={'{\n  "X-Custom-Header": "value"\n}'}
-                    value={customDraft.headers}
-                    onChange={(event) => {
-                      setCustomDraft((prev) => ({ ...prev, headers: event.target.value }))
-                      setCustomProbe(null)
-                    }}
-                  />
-                  <p className="settings-hint">Keep API keys in the API key field.</p>
+                  <div className="settings-advanced-body">
+                    <label htmlFor="custom-provider-headers">Request headers (JSON)</label>
+                    <textarea
+                      id="custom-provider-headers"
+                      className="settings-input settings-textarea"
+                      rows={3}
+                      placeholder={'{\n  "X-Custom-Header": "value"\n}'}
+                      value={customDraft.headers}
+                      onChange={(event) => {
+                        setCustomDraft((prev) => ({ ...prev, headers: event.target.value }))
+                        setCustomProbe(null)
+                      }}
+                    />
+                    <p className="settings-hint">Keep API keys in the API key field.</p>
+                  </div>
                 </details>
                 <div className="settings-row">
                   <button
                     type="button"
                     className="settings-btn settings-btn-primary"
-                    disabled={testingProvider === 'custom-draft'}
+                    disabled={savingKey === 'custom-draft' || testingProvider === 'custom-draft'}
+                    onClick={() => void saveCustomProvider()}
+                  >
+                    {savingKey === 'custom-draft' ? 'Verifying & saving…' : 'Verify & connect'}
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-btn"
+                    disabled={testingProvider === 'custom-draft' || savingKey === 'custom-draft'}
                     onClick={() => void testCustomProvider()}
                   >
-                    {testingProvider === 'custom-draft' ? 'Testing…' : 'Test and discover'}
+                    {testingProvider === 'custom-draft' ? 'Testing…' : 'Test only'}
                   </button>
-                  {customProbe ? (
-                    <button
-                      type="button"
-                      className="settings-btn settings-btn-primary"
-                      disabled={savingKey === 'custom-draft'}
-                      onClick={() => void saveCustomProvider()}
-                    >
-                      {savingKey === 'custom-draft' ? 'Connecting…' : 'Save and connect'}
-                    </button>
-                  ) : null}
                 </div>
+                {providerErrors['custom-draft'] ? (
+                  <div className="settings-custom-span">
+                    <ErrorBanner
+                      message={providerErrors['custom-draft']}
+                      onDismiss={() => setProviderError('custom-draft', null)}
+                    />
+                  </div>
+                ) : null}
                 {customProbe ? (
-                  <>
+                  <div className="settings-custom-span">
                     <p className="settings-success" role="status">
-                      Connection works. {customProbe.models.length} models found. Save and connect
-                      to keep this provider.
+                      Connection works ({customProbe.models.length} models found). Click Verify &amp;
+                      connect to save.
                     </p>
                     <ProviderModelPreview provider={customProbe} />
-                  </>
+                  </div>
                 ) : null}
               </div>
 
@@ -1626,29 +1829,56 @@ export function SettingsView() {
                   const status = discovery[providerId]
                   const configured = hasKey(vaultEntries, providerId)
                   const verified = probeProviders[providerId]
+                  const cardError = providerErrors[providerId]
+                  const cardNotice = providerNotices[providerId]
+                  const isOpen = openProviderId === providerId
+                  const enabledModelCount = Object.values(providerConfig.models ?? {}).filter(
+                    (m) => m.enabled,
+                  ).length
+
                   return (
-                    <div className="settings-provider" key={providerId}>
+                    <div
+                      className={`settings-provider${isOpen ? ' settings-provider-open' : ''}`}
+                      key={providerId}
+                    >
                       <div className="settings-provider-header">
                         <div className="settings-provider-title">
                           <button
                             type="button"
                             className="settings-provider-summary"
-                            aria-expanded={openProviderId === providerId}
+                            aria-expanded={isOpen}
                             onClick={() =>
                               setOpenProviderId((current) =>
                                 current === providerId ? null : providerId,
                               )
                             }
                           >
+                            <span
+                              className={`settings-provider-dot${connected && providerConfig.enabled ? ' settings-provider-dot-ok' : ''}`}
+                              aria-hidden="true"
+                            />
                             <span className="settings-provider-name">
                               {providerConfig.name ?? providerId}
                             </span>
                             <span className="settings-provider-chevron" aria-hidden="true">
-                              {openProviderId === providerId ? '−' : '+'}
+                              {isOpen ? '−' : '+'}
                             </span>
                           </button>
                         </div>
                         <div className="settings-provider-badges">
+                          <span
+                            className={`settings-badge ${
+                              connected && providerConfig.enabled && enabledModelCount > 0
+                                ? 'settings-badge-ok'
+                                : connected
+                                  ? 'settings-badge-warn'
+                                  : ''
+                            }`}
+                          >
+                            {connected
+                              ? `${enabledModelCount} model${enabledModelCount === 1 ? '' : 's'}`
+                              : 'Disconnected'}
+                          </span>
                           <label className="settings-enable">
                             <input
                               type="checkbox"
@@ -1660,135 +1890,105 @@ export function SettingsView() {
                             />
                             Enabled
                           </label>
-                          <span
-                            className={`settings-badge ${connected ? 'settings-badge-ok' : ''}`}
-                          >
-                            {connected ? 'Configured' : 'Disconnected'}
-                          </span>
                         </div>
                       </div>
-                      {openProviderId === providerId ? (
-                        <>
-                          <div className="settings-field">
-                            <label htmlFor={`custom-name-${providerId}`}>Provider name</label>
-                            <input
-                              id={`custom-name-${providerId}`}
-                              className="settings-input"
-                              value={providerNameDrafts[providerId] ?? ''}
-                              placeholder={providerConfig.name ?? providerId}
-                              onChange={(event) => {
-                                setProviderNameDrafts((prev) => ({
-                                  ...prev,
-                                  [providerId]: event.target.value,
-                                }))
-                                setProbeProviders((prev) => {
-                                  const next = { ...prev }
-                                  delete next[providerId]
-                                  return next
-                                })
-                              }}
-                            />
-                          </div>
-                          <div className="settings-field">
-                            <label htmlFor={`custom-url-${providerId}`}>Provider URL</label>
-                            <input
-                              id={`custom-url-${providerId}`}
-                              className="settings-input"
-                              type="url"
-                              value={customURLs[providerId] ?? ''}
-                              onChange={(event) => {
-                                setCustomURLs((prev) => ({
-                                  ...prev,
-                                  [providerId]: event.target.value,
-                                }))
-                                setProbeProviders((prev) => {
-                                  const next = { ...prev }
-                                  delete next[providerId]
-                                  return next
-                                })
-                              }}
-                            />
-                          </div>
-                          <div className="settings-field">
-                            <label htmlFor={`custom-key-${providerId}`}>API key (optional)</label>
-                            <input
-                              id={`custom-key-${providerId}`}
-                              className="settings-input"
-                              type="password"
-                              value={keyInputs[providerId] ?? ''}
-                              placeholder={configured ? 'Enter a replacement key' : 'Optional'}
-                              onChange={(event) => {
-                                setKeyInputs((prev) => ({
-                                  ...prev,
-                                  [providerId]: event.target.value,
-                                }))
-                                setProbeProviders((prev) => {
-                                  const next = { ...prev }
-                                  delete next[providerId]
-                                  return next
-                                })
-                              }}
-                            />
-                          </div>
-                          <details className="settings-advanced">
-                            <summary>Advanced connection options</summary>
-                            <label htmlFor={`custom-headers-${providerId}`}>Request headers</label>
-                            <textarea
-                              id={`custom-headers-${providerId}`}
-                              className="settings-input settings-textarea"
-                              rows={4}
-                              placeholder={'{\n  "X-Custom-Header": "value"\n}'}
-                              value={
-                                providerHeaderDrafts[providerId] ??
-                                JSON.stringify(providerConfig.options?.headers ?? {}, null, 2)
-                              }
-                              onChange={(event) => {
-                                setProviderHeaderDrafts((prev) => ({
-                                  ...prev,
-                                  [providerId]: event.target.value,
-                                }))
-                                setProbeProviders((prev) => {
-                                  const next = { ...prev }
-                                  delete next[providerId]
-                                  return next
-                                })
-                              }}
-                            />
-                          </details>
-                          <div className="settings-row">
-                            <button
-                              type="button"
-                              className="settings-btn"
-                              disabled={testingProvider === providerId}
-                              onClick={() => {
-                                let headers: Record<string, string>
-                                try {
-                                  headers = readHeaderDraft(
+                      {isOpen ? (
+                        <div className="settings-provider-body">
+                          <div className="settings-provider-block">
+                            <div className="settings-field">
+                              <label htmlFor={`custom-name-${providerId}`}>Display name</label>
+                              <input
+                                id={`custom-name-${providerId}`}
+                                className="settings-input"
+                                value={providerNameDrafts[providerId] ?? ''}
+                                placeholder={providerConfig.name ?? providerId}
+                                onChange={(event) => {
+                                  setProviderNameDrafts((prev) => ({
+                                    ...prev,
+                                    [providerId]: event.target.value,
+                                  }))
+                                  setProbeProviders((prev) => {
+                                    const next = { ...prev }
+                                    delete next[providerId]
+                                    return next
+                                  })
+                                }}
+                              />
+                            </div>
+                            <div className="settings-field">
+                              <label htmlFor={`custom-url-${providerId}`}>Base URL</label>
+                              <input
+                                id={`custom-url-${providerId}`}
+                                className="settings-input"
+                                type="url"
+                                value={customURLs[providerId] ?? ''}
+                                onChange={(event) => {
+                                  setCustomURLs((prev) => ({
+                                    ...prev,
+                                    [providerId]: event.target.value,
+                                  }))
+                                  setProviderError(providerId, null)
+                                  setProbeProviders((prev) => {
+                                    const next = { ...prev }
+                                    delete next[providerId]
+                                    return next
+                                  })
+                                }}
+                              />
+                            </div>
+                            <div className="settings-field">
+                              <label htmlFor={`custom-key-${providerId}`}>
+                                API key <span className="settings-field-note">optional</span>
+                              </label>
+                              <input
+                                id={`custom-key-${providerId}`}
+                                className="settings-input"
+                                type="password"
+                                value={keyInputs[providerId] ?? ''}
+                                placeholder={configured ? 'Paste a replacement key' : 'Optional'}
+                                onChange={(event) => {
+                                  setKeyInputs((prev) => ({
+                                    ...prev,
+                                    [providerId]: event.target.value,
+                                  }))
+                                  setProviderError(providerId, null)
+                                  setProbeProviders((prev) => {
+                                    const next = { ...prev }
+                                    delete next[providerId]
+                                    return next
+                                  })
+                                }}
+                              />
+                            </div>
+                            <details className="settings-advanced">
+                              <summary>Advanced connection options</summary>
+                              <div className="settings-advanced-body">
+                                <label htmlFor={`custom-headers-${providerId}`}>
+                                  Request headers (JSON)
+                                </label>
+                                <textarea
+                                  id={`custom-headers-${providerId}`}
+                                  className="settings-input settings-textarea"
+                                  rows={3}
+                                  placeholder={'{\n  "X-Custom-Header": "value"\n}'}
+                                  value={
                                     providerHeaderDrafts[providerId] ??
-                                      JSON.stringify(providerConfig.options?.headers ?? {}),
-                                  )
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : String(err))
-                                  return
-                                }
-                                void testProviderConnection(providerId, {
-                                  name:
-                                    providerNameDrafts[providerId] ??
-                                    providerConfig.name ??
-                                    providerId,
-                                  api: customURLs[providerId],
-                                  secret: keyInputs[providerId],
-                                  headers,
-                                })
-                              }}
-                            >
-                              {testingProvider === providerId ? 'Testing…' : 'Test and discover'}
-                            </button>
-                            {verified ? (
+                                    JSON.stringify(providerConfig.options?.headers ?? {}, null, 2)
+                                  }
+                                  onChange={(event) => {
+                                    setProviderHeaderDrafts((prev) => ({
+                                      ...prev,
+                                      [providerId]: event.target.value,
+                                    }))
+                                  }}
+                                />
+                              </div>
+                            </details>
+                            <div className="settings-row">
                               <button
                                 type="button"
                                 className="settings-btn settings-btn-primary"
-                                disabled={savingKey === providerId}
+                                disabled={savingKey === providerId || testingProvider === providerId}
                                 onClick={() => {
                                   let headers: Record<string, string>
                                   try {
@@ -1797,7 +1997,10 @@ export function SettingsView() {
                                         JSON.stringify(providerConfig.options?.headers ?? {}),
                                     )
                                   } catch (err) {
-                                    setError(err instanceof Error ? err.message : String(err))
+                                    setProviderError(
+                                      providerId,
+                                      err instanceof Error ? err.message : String(err),
+                                    )
                                     return
                                   }
                                   void connectProvider(providerId, {
@@ -1811,151 +2014,215 @@ export function SettingsView() {
                                   })
                                 }}
                               >
-                                {savingKey === providerId ? 'Connecting…' : 'Save and connect'}
+                                {savingKey === providerId ? 'Verifying & saving…' : 'Verify & update'}
                               </button>
-                            ) : null}
-                            {configured ? (
                               <button
                                 type="button"
-                                className="settings-btn settings-btn-danger"
-                                onClick={() => void deleteKey(providerId)}
+                                className="settings-btn"
+                                disabled={testingProvider === providerId || savingKey === providerId}
+                                onClick={() => {
+                                  let headers: Record<string, string>
+                                  try {
+                                    headers = readHeaderDraft(
+                                      providerHeaderDrafts[providerId] ??
+                                        JSON.stringify(providerConfig.options?.headers ?? {}),
+                                    )
+                                  } catch (err) {
+                                    setProviderError(
+                                      providerId,
+                                      err instanceof Error ? err.message : String(err),
+                                    )
+                                    return
+                                  }
+                                  void testProviderConnection(providerId, {
+                                    name:
+                                      providerNameDrafts[providerId] ??
+                                      providerConfig.name ??
+                                      providerId,
+                                    api: customURLs[providerId],
+                                    secret: keyInputs[providerId],
+                                    headers,
+                                  })
+                                }}
                               >
-                                Remove key
+                                {testingProvider === providerId ? 'Testing…' : 'Test only'}
                               </button>
+                              {configured ? (
+                                <button
+                                  type="button"
+                                  className="settings-btn settings-btn-danger"
+                                  onClick={() => void deleteKey(providerId)}
+                                >
+                                  Remove key
+                                </button>
+                              ) : null}
+                            </div>
+
+                            {cardError ? (
+                              <ErrorBanner
+                                message={cardError}
+                                onDismiss={() => setProviderError(providerId, null)}
+                              />
                             ) : null}
-                            <button
-                              type="button"
-                              className="settings-btn"
-                              disabled={
-                                !providerConfig.enabled ||
-                                !connected ||
-                                refreshingProvider === providerId
-                              }
-                              onClick={() =>
-                                void refreshModels(providerId).catch((err) =>
-                                  setError(err instanceof Error ? err.message : String(err)),
-                                )
-                              }
-                            >
-                              {refreshingProvider === providerId
-                                ? 'Discovering…'
-                                : discovered
-                                  ? 'Refresh models'
-                                  : 'Discover models'}
-                            </button>
-                          </div>
-                          {verified ? (
-                            <>
+                            {cardNotice ? (
                               <p className="settings-success" role="status">
-                                Connection works. {verified.models.length} models found. Save and
-                                connect to keep this provider.
+                                {cardNotice}
                               </p>
-                              <ProviderModelPreview provider={verified} />
-                            </>
-                          ) : null}
-                          {discovered && providerConfig.enabled && connected ? (
-                            <div className="settings-models">
+                            ) : null}
+                            {verified ? <ProviderModelPreview provider={verified} /> : null}
+                          </div>
+
+                          <div className="settings-provider-block settings-provider-models-block">
+                            <div className="settings-models-header">
+                              <h3>Models</h3>
                               <div className="settings-row">
                                 <button
                                   type="button"
-                                  className="settings-btn"
-                                  onClick={() => void setAllModelsEnabled(discovered, true)}
+                                  className="settings-btn settings-btn-sm"
+                                  disabled={
+                                    !providerConfig.enabled ||
+                                    !connected ||
+                                    refreshingProvider === providerId
+                                  }
+                                  onClick={() =>
+                                    void refreshModels(providerId).catch((err) =>
+                                      setProviderError(
+                                        providerId,
+                                        err instanceof Error ? err.message : String(err),
+                                      ),
+                                    )
+                                  }
                                 >
-                                  Enable all
+                                  {refreshingProvider === providerId
+                                    ? 'Refreshing…'
+                                    : discovered
+                                      ? 'Refresh'
+                                      : 'Discover models'}
                                 </button>
-                                <button
-                                  type="button"
-                                  className="settings-btn"
-                                  onClick={() => void setAllModelsEnabled(discovered, false)}
-                                >
-                                  Disable all
-                                </button>
+                                {discovered ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="settings-btn settings-btn-sm"
+                                      onClick={() => void setAllModelsEnabled(discovered, true)}
+                                    >
+                                      Enable all
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="settings-btn settings-btn-sm"
+                                      onClick={() => void setAllModelsEnabled(discovered, false)}
+                                    >
+                                      Disable all
+                                    </button>
+                                  </>
+                                ) : null}
                               </div>
-                              <input
-                                className="settings-input"
-                                type="search"
-                                placeholder={`Search ${discovered.models.length} models…`}
-                                value={modelSearch[providerId] ?? ''}
-                                onChange={(event) =>
-                                  setModelSearch((prev) => ({
-                                    ...prev,
-                                    [providerId]: event.target.value,
-                                  }))
-                                }
-                              />
-                              <div className="settings-model-list">
-                                {visibleModels.map((model) => {
-                                  const modelEnabled =
-                                    providerConfig.models[model.id]?.enabled === true
-                                  const currentEffort =
-                                    providerConfig.models[model.id]?.reasoning_effort
-                                  return (
-                                    <div className="settings-model-row" key={model.id}>
-                                      <label className="settings-model-check">
-                                        <input
-                                          type="checkbox"
-                                          checked={modelEnabled}
-                                          onChange={(event) =>
-                                            void setModelEnabled(
-                                              discovered,
-                                              model.id,
-                                              event.target.checked,
-                                            )
-                                          }
-                                        />
-                                        <span title={model.id}>{modelLabel(model)}</span>
-                                      </label>
-                                      {modelEnabled ? (
-                                        <div className="settings-model-effort">
-                                          <label
-                                            className="settings-model-effort-label"
-                                            htmlFor={`effort-custom-${providerId}-${model.id}`}
-                                          >
-                                            Thinking
-                                          </label>
-                                          <select
-                                            id={`effort-custom-${providerId}-${model.id}`}
-                                            className="settings-select settings-effort-select"
-                                            value={currentEffort ?? ''}
-                                            onChange={(e) =>
-                                              void setModelReasoningEffort(
+                            </div>
+
+                            {discovered && providerConfig.enabled && connected ? (
+                              <div className="settings-models">
+                                <input
+                                  className="settings-input"
+                                  type="search"
+                                  placeholder={`Filter ${discovered.models.length} models…`}
+                                  value={modelSearch[providerId] ?? ''}
+                                  onChange={(event) =>
+                                    setModelSearch((prev) => ({
+                                      ...prev,
+                                      [providerId]: event.target.value,
+                                    }))
+                                  }
+                                />
+                                <div className="settings-model-list">
+                                  {visibleModels.map((model) => {
+                                    const modelRef = `${providerId}/${model.id}`
+                                    const modelEnabled =
+                                      providerConfig.models[model.id]?.enabled === true
+                                    const isDefault = selectedModel === modelRef
+                                    const currentEffort =
+                                      providerConfig.models[model.id]?.reasoning_effort
+                                    return (
+                                      <div className="settings-model-row" key={model.id}>
+                                        <label className="settings-model-check">
+                                          <input
+                                            type="checkbox"
+                                            checked={modelEnabled}
+                                            onChange={(event) =>
+                                              void setModelEnabled(
                                                 discovered,
                                                 model.id,
-                                                e.target.value as ReasoningEffortType | '',
+                                                event.target.checked,
                                               )
                                             }
-                                          >
-                                            <option value="">— default</option>
-                                            <option value="none">none</option>
-                                            <option value="low">low</option>
-                                            <option value="medium">medium</option>
-                                            <option value="high">high</option>
-                                          </select>
-                                        </div>
-                                      ) : null}
-                                    </div>
-                                  )
-                                })}
+                                          />
+                                          <span title={model.id}>{modelLabel(model)}</span>
+                                        </label>
+                                        {modelEnabled ? (
+                                          <div className="settings-model-controls">
+                                            {isDefault ? (
+                                              <span className="settings-default-pill">Default</span>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                className="settings-default-btn"
+                                                onClick={() => void saveModel(modelRef)}
+                                              >
+                                                Set default
+                                              </button>
+                                            )}
+                                            <div className="settings-model-effort">
+                                              <label
+                                                className="settings-model-effort-label"
+                                                htmlFor={`effort-custom-${providerId}-${model.id}`}
+                                              >
+                                                Thinking
+                                              </label>
+                                              <select
+                                                id={`effort-custom-${providerId}-${model.id}`}
+                                                className="settings-select settings-effort-select"
+                                                value={currentEffort ?? ''}
+                                                onChange={(e) =>
+                                                  void setModelReasoningEffort(
+                                                    discovered,
+                                                    model.id,
+                                                    e.target.value as ReasoningEffortType | '',
+                                                  )
+                                                }
+                                              >
+                                                <option value="">Default</option>
+                                                <option value="none">None</option>
+                                                <option value="low">Low</option>
+                                                <option value="medium">Medium</option>
+                                                <option value="high">High</option>
+                                              </select>
+                                            </div>
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                                {status ? (
+                                  <p
+                                    className={`settings-hint${status.offline ? ' settings-offline' : ''}`}
+                                  >
+                                    {status.offline
+                                      ? 'Using cached model list (offline). '
+                                      : `${discovered.models.length} models available. `}
+                                    {status.error ?? ''}
+                                  </p>
+                                ) : null}
                               </div>
-                              {status ? (
-                                <p
-                                  className={`settings-hint${status.offline ? ' settings-offline' : ''}`}
-                                >
-                                  {status.offline
-                                    ? 'Offline — using cached models. '
-                                    : `Discovered ${discovered.models.length} models. `}
-                                  {status.error ?? ''}
-                                </p>
-                              ) : null}
-                            </div>
-                          ) : (
-                            <p className="settings-hint">
-                              {providerConfig.enabled && connected
-                                ? 'No models discovered yet.'
-                                : 'Enable and configure this provider to discover models.'}
-                            </p>
-                          )}
-                        </>
+                            ) : (
+                              <p className="settings-hint">
+                                {providerConfig.enabled && connected
+                                  ? 'No models discovered yet.'
+                                  : 'Enable and configure this provider to discover models.'}
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       ) : null}
                     </div>
                   )
@@ -1963,9 +2230,9 @@ export function SettingsView() {
             </div>
 
             <details className="settings-advanced settings-danger-zone">
-              <summary>Danger zone: remove all saved keys</summary>
+              <summary>Danger zone: remove all saved credentials</summary>
               <p className="settings-hint">
-                This disconnects every API-key provider. You can reconnect them at any time.
+                Clears every stored API key and legacy OAuth session from local browser storage.
               </p>
               <button
                 type="button"
@@ -1982,7 +2249,7 @@ export function SettingsView() {
             <div className="settings-section-heading">
               <h2>Defaults</h2>
               <p className="settings-section-desc">
-                The default model is used when no model is selected in the chat.
+                Choose the default model for new chats and verify it responds end-to-end.
               </p>
             </div>
 
@@ -2023,7 +2290,7 @@ export function SettingsView() {
                   readOnly
                 />
                 <p className="settings-hint">
-                  Used for lightweight tasks (titles, compaction). Set via config file.
+                  Used for lightweight tasks (titles, compaction). Set via config.
                 </p>
               </div>
             ) : null}
@@ -2035,29 +2302,23 @@ export function SettingsView() {
                 disabled={!selectedModel || testState === 'testing'}
                 onClick={() => void testModel()}
               >
-                {testState === 'testing' ? 'Testing…' : 'Test model'}
+                {testState === 'testing' ? 'Testing…' : 'Test default model'}
               </button>
             </div>
 
             {modelOptions.length === 0 ? (
               <p className="settings-hint">
-                Connect and enable a provider, discover its models, then enable at least one model.
-                Enabled models appear here and in the Chat model picker.
+                Connect a provider above and check at least one model to make it selectable here and
+                in Chat.
               </p>
             ) : null}
 
-            {testState !== 'idle' ? (
-              <div
-                className={`settings-status ${
-                  testState === 'ok'
-                    ? 'settings-status-ok'
-                    : testState === 'error'
-                      ? 'settings-status-err'
-                      : 'settings-status-muted'
-                }`}
-              >
-                {testState === 'testing' ? 'Sending ping…' : testMessage}
-              </div>
+            {testState === 'testing' ? (
+              <div className="settings-status settings-status-muted">Sending test request…</div>
+            ) : testState === 'ok' ? (
+              <div className="settings-status settings-status-ok">{testMessage}</div>
+            ) : testState === 'error' ? (
+              <ErrorBanner message={testMessage} onDismiss={() => setTestState('idle')} />
             ) : null}
           </section>
 
@@ -2066,8 +2327,8 @@ export function SettingsView() {
             <div className="settings-section-heading">
               <h2>Agent</h2>
               <p className="settings-section-desc">
-                Context compaction controls how the agent summarises long conversations to stay
-                within the model's context window.
+                Context compaction summarizes older turns so long conversations stay within the
+                model’s context window.
               </p>
             </div>
 
@@ -2078,8 +2339,8 @@ export function SettingsView() {
                     <label htmlFor="compaction-threshold">
                       Threshold
                       <span className="settings-field-note">
-                        {Math.round((compactionDraft.threshold ?? 0.72) * 100)}% — compact when this
-                        fraction of context is used (0.70–0.75)
+                        {Math.round((compactionDraft.threshold ?? 0.72) * 100)}% of context window
+                        (0.70–0.75)
                       </span>
                     </label>
                     <input
@@ -2101,7 +2362,7 @@ export function SettingsView() {
                   <div className="settings-field">
                     <label htmlFor="compaction-recent-turns">
                       Recent turns
-                      <span className="settings-field-note">preserve last N turns verbatim</span>
+                      <span className="settings-field-note">keep last N turns verbatim</span>
                     </label>
                     <input
                       id="compaction-recent-turns"
@@ -2121,7 +2382,7 @@ export function SettingsView() {
                   <div className="settings-field">
                     <label htmlFor="compaction-reserve-tokens">
                       Reserve tokens
-                      <span className="settings-field-note">tokens reserved for response</span>
+                      <span className="settings-field-note">reserved for model reply</span>
                     </label>
                     <input
                       id="compaction-reserve-tokens"
@@ -2141,7 +2402,7 @@ export function SettingsView() {
                   <div className="settings-field">
                     <label htmlFor="compaction-max-tool">
                       Max tool result chars
-                      <span className="settings-field-note">truncate long tool outputs</span>
+                      <span className="settings-field-note">truncate large page outputs</span>
                     </label>
                     <input
                       id="compaction-max-tool"
@@ -2163,9 +2424,7 @@ export function SettingsView() {
                   <div className="settings-field">
                     <label htmlFor="compaction-fallback-tokens">
                       Fallback context tokens
-                      <span className="settings-field-note">
-                        assumed window when model has none reported
-                      </span>
+                      <span className="settings-field-note">used when model omits context size</span>
                     </label>
                     <input
                       id="compaction-fallback-tokens"
@@ -2204,6 +2463,7 @@ export function SettingsView() {
                   >
                     Reset
                   </button>
+                  {compactionSaved ? <span className="settings-saved-inline">Saved</span> : null}
                 </div>
               </div>
             ) : null}
@@ -2214,24 +2474,25 @@ export function SettingsView() {
             <div className="settings-section-heading">
               <h2>MCP</h2>
               <p className="settings-section-desc">
-                Model Context Protocol servers extend the agent with external tools.
+                Model Context Protocol servers extend Browser Agent with external tools.
               </p>
             </div>
             <RemoteMcpSettings />
           </section>
 
+          {/* ── Chat backup ───────────────────────────── */}
           <section className="settings-section" id="chat-backup">
             <div className="settings-section-heading">
               <h2>Chat backup and restore</h2>
               <p className="settings-section-desc">
-                Move chat history between installs with a portable backup. Imports merge safely:
-                existing chat IDs are skipped and never overwritten.
+                Export or restore chat transcripts between installs. Imports merge without
+                overwriting existing chats.
               </p>
             </div>
             <div className="settings-provider settings-backup-panel">
               <p className="settings-hint">
-                Backups include chat messages, tool calls, and compaction summaries. They do not
-                include API keys. The JSON file is unencrypted, so store it somewhere private.
+                Backups include messages, tool calls, and summaries — never API keys. The JSON file
+                is unencrypted, so store it privately.
               </p>
               <div className="settings-row">
                 <button
@@ -2256,22 +2517,27 @@ export function SettingsView() {
                   />
                 </label>
               </div>
+              {chatBackupError ? (
+                <ErrorBanner
+                  message={chatBackupError}
+                  onDismiss={() => setChatBackupError(null)}
+                />
+              ) : null}
               {chatBackupMessage ? (
-                <p className="settings-hint" role="status">
+                <p className="settings-success" role="status">
                   {chatBackupMessage}
                 </p>
               ) : null}
               <div className="settings-backup-divider" />
               <h3>Google Drive backup</h3>
               <p className="settings-hint">
-                Keep one private backup in your Google Drive app data. After reinstalling, sign in
-                with the same Google account and restore it here. Browser Agent only requests access
-                to its own backup data.
+                Keep one private backup in your Google Drive app data. Browser Agent only requests
+                access to its own backup file.
               </p>
               {!driveBackupConfigured ? (
                 <p className="settings-hint" role="status">
-                  Drive sign-in is not enabled in this build. The release build needs a Google OAuth
-                  client ID and a stable extension key.
+                  Drive sign-in is not configured in this build (requires a Google OAuth client ID
+                  and stable extension key).
                 </p>
               ) : null}
               <div className="settings-row">
@@ -2313,8 +2579,14 @@ export function SettingsView() {
                   </>
                 )}
               </div>
+              {driveBackupError ? (
+                <ErrorBanner
+                  message={driveBackupError}
+                  onDismiss={() => setDriveBackupError(null)}
+                />
+              ) : null}
               {driveBackupMessage ? (
-                <p className="settings-hint" role="status">
+                <p className="settings-success" role="status">
                   {driveBackupMessage}
                 </p>
               ) : null}
@@ -2392,6 +2664,7 @@ function SiteRulesSection({
 }) {
   const [drafts, setDrafts] = useState<SiteRuleDraft[]>([])
   const [saving, setSaving] = useState(false)
+  const [savedNotice, setSavedNotice] = useState(false)
   const [previewUrl, setPreviewUrl] = useState('https://example.com/checkout')
   const [previewTool, setPreviewTool] = useState('click')
 
@@ -2411,6 +2684,7 @@ function SiteRulesSection({
 
   const save = async () => {
     setSaving(true)
+    setSavedNotice(false)
     setError(null)
     try {
       const permission = draftsToPermission(drafts)
@@ -2419,6 +2693,8 @@ function SiteRulesSection({
         throw new Error(String((res.payload as { message?: string })?.message))
       }
       onConfig(res.payload as AppConfigType)
+      setSavedNotice(true)
+      window.setTimeout(() => setSavedNotice(false), 2400)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -2431,8 +2707,8 @@ function SiteRulesSection({
       <div className="settings-section-heading">
         <h2>Permissions</h2>
         <p className="settings-section-desc">
-          URL globs per tool. Sensitive paths (checkout / payment / login) are denied by default and
-          always win.
+          URL globs per tool. Sensitive paths (checkout, payment, login) are denied by default and
+          always take priority.
         </p>
       </div>
 
@@ -2516,10 +2792,11 @@ function SiteRulesSection({
         >
           {saving ? 'Saving…' : 'Save rules'}
         </button>
+        {savedNotice ? <span className="settings-saved-inline">Saved</span> : null}
       </div>
 
       <div className="settings-field">
-        <label htmlFor="rule-preview-url">Match preview</label>
+        <label htmlFor="rule-preview-url">Rule match preview</label>
         <div className="settings-rule-preview">
           <select
             className="settings-select"

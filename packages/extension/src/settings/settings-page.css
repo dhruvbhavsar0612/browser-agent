@@ -1,6 +1,6 @@
 .settings-page {
   min-height: 100vh;
-  background: var(--gradient-atmo);
+  background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 14px;
@@ -8,34 +8,22 @@
 }
 
 .settings-page-inner {
-  max-width: 1280px;
+  max-width: 1180px;
   margin: 0 auto;
-  padding: 0 clamp(16px, 3.5vw, 48px) 80px;
+  padding: 0 clamp(16px, 3vw, 40px) 72px;
 }
 
 .settings-page .settings h1 {
-  font-size: clamp(28px, 3vw, 34px);
+  font-size: clamp(26px, 2.8vw, 32px);
   font-weight: 600;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.03em;
   color: var(--text);
-  background: none;
-  -webkit-background-clip: initial;
-  -webkit-text-fill-color: initial;
-  background-clip: initial;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .settings-page .settings-lede {
   font-size: 14px;
-  margin-bottom: 12px;
-}
-
-[data-theme='dark'] .settings-page {
-  --muted: #8492a3;
-}
-
-[data-theme='light'] .settings-page {
-  --muted: #706963;
+  margin-bottom: 0;
 }
 
 .settings-page .settings-subsection-title,
@@ -46,17 +34,12 @@
   text-transform: none;
 }
 
-/* Lift provider cards in standalone settings */
 .settings-page .settings-provider {
-  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  background: var(--bg-elevated);
   border-color: var(--border);
   box-shadow: var(--shadow);
-  transition:
-    box-shadow var(--motion-fast) cubic-bezier(0.22, 1, 0.36, 1),
-    border-color var(--motion-fast) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-page .settings-provider:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-  box-shadow: var(--shadow-elevated);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }

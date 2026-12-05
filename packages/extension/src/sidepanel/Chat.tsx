@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createRequest,
   listEnabledModelGroups,
+  type AgentInfo,
   type AppConfigType,
   type ChatMessage,
   type PermissionReply,
@@ -10,6 +11,7 @@ import {
   type StreamEvent,
 } from '@browser-agent/core'
 import { sendRequest } from './client.js'
+import { ErrorBanner } from './ErrorBanner.js'
 import { MarkdownContent } from './markdown.js'
 import { MessageErrorBoundary } from './MessageErrorBoundary.js'
 import { PermissionAskBanner, type PermissionAskRequest } from './PermissionAsk.js'
@@ -37,14 +39,20 @@ function titleFromPrompt(text: string): string {
 }
 
 export type ChatViewProps = {
+  agents?: AgentInfo[]
   selectedAgent?: string
+  onSelectAgent?: (agent: string) => void
+  onOpenSettings?: () => void
   sessionId: string | null
   onSessionChange: (session: SessionRecord | null) => void
   onSessionsRefresh: () => void
 }
 
 export function ChatView({
+  agents = [],
   selectedAgent,
+  onSelectAgent,
+  onOpenSettings,
   sessionId,
   onSessionChange,
   onSessionsRefresh,
@@ -89,21 +97,19 @@ export function ChatView({
 
   const sendDisabledReason = useMemo((): string | null => {
     if (streaming || loadingSession) return null
-    if (loadingModels) return 'Loading enabled models…'
+    if (loadingModels) return 'Loading models…'
     if (!selectedModel) {
       if (enabledModels.length === 0) {
-        return 'Connect a provider and enable at least one model in Settings.'
+        return 'Connect a provider and enable a model in Settings to start chatting.'
       }
-      return 'Choose a model in the dropdown above.'
+      return 'Choose a model above to send a message.'
     }
     if (!selectedModelEnabled) {
-      return 'This model is disabled or its provider is disconnected. Pick another model or fix Settings.'
+      return 'The selected model is disabled or its provider is disconnected. Pick another model above or update Settings.'
     }
-    if (!input.trim()) return 'Type a message to send.'
     return null
   }, [
     enabledModels.length,
-    input,
     loadingModels,
     loadingSession,
     selectedModel,
@@ -127,18 +133,19 @@ export function ChatView({
     sessionIdRef.current = sessionId
   }, [sessionId])
 
-  useEffect(() => {
-    let cancelled = false
-    setLoadingModels(true)
-    void Promise.all([
-      sendRequest('config.get'),
-      sendRequest('models.list'),
-      sendRequest('session.list'),
-    ])
-      .then(([configResponse, modelsResponse, sessionsResponse]) => {
-        if (cancelled) return
+  const loadModelsAndConfig = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoadingModels(true)
+      try {
+        const [configResponse, modelsResponse, sessionsResponse] = await Promise.all([
+          sendRequest('config.get'),
+          sendRequest('models.list'),
+          sendRequest('session.list'),
+        ])
         if (configResponse.type === 'error' || modelsResponse.type === 'error') {
-          throw new Error('Could not load enabled models')
+          throw new Error(
+            'Could not load enabled models from the extension background worker.\nHow to fix: Reload Browser Agent in chrome://extensions if this persists.',
+          )
         }
         const nextConfig = configResponse.payload as AppConfigType
         const nextProviders =
@@ -150,29 +157,58 @@ export function ChatView({
         setConfig(nextConfig)
         setProviders(nextProviders)
         setSession(activeSession)
-        // New chats inherit only the global default. Existing chats retain
-        // their pin; legacy unpinned sessions fall back at runtime.
+
+        const groups = listEnabledModelGroups(nextConfig, nextProviders)
+        const firstAvailable = groups[0]?.models[0]
+          ? `${groups[0].provider.id}/${groups[0].models[0].id}`
+          : ''
+
         const agentModel = nextConfig.agent[agent]?.model
         const fallback = agentModel
           ? `${agentModel.providerID}/${agentModel.modelID}`
           : (nextConfig.model ?? '')
         const sessionModel = activeSession?.model?.trim()
         const defaultForNewChat = nextConfig.model?.trim() ?? ''
-        setSelectedModel(
-          sessionModel ||
-            (!sessionId ? defaultForNewChat : fallback.trim() || defaultForNewChat),
-        )
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingModels(false)
-      })
-    return () => {
-      cancelled = true
+
+        setSelectedModel((prev) => {
+          const prevStillEnabled =
+            Boolean(prev) &&
+            groups.some(({ provider, models }) =>
+              models.some((model) => `${provider.id}/${model.id}` === prev),
+            )
+          if (opts?.silent && prevStillEnabled) return prev
+          const preferred =
+            sessionModel ||
+            (!sessionId ? defaultForNewChat : fallback.trim() || defaultForNewChat)
+          if (preferred) return preferred
+          return firstAvailable
+        })
+      } catch (err: unknown) {
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (!opts?.silent) setLoadingModels(false)
+      }
+    },
+    [agent, sessionId],
+  )
+
+  useEffect(() => {
+    void loadModelsAndConfig()
+  }, [loadModelsAndConfig])
+
+  // Stay in sync immediately when providers or models are changed in the Settings tab
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return
+    const onChanged = () => {
+      void loadModelsAndConfig({ silent: true })
     }
-  }, [agent, sessionId])
+    chrome.storage.onChanged.addListener(onChanged)
+    return () => {
+      chrome.storage.onChanged.removeListener(onChanged)
+    }
+  }, [loadModelsAndConfig])
 
   const appendAssistantEvent = useCallback((event: StreamEvent) => {
     setMessages((prev) => {
@@ -341,7 +377,7 @@ export function ChatView({
               response.payload &&
               'message' in response.payload
               ? String((response.payload as { message: string }).message)
-              : 'Failed to load session',
+              : 'Failed to load chat transcript.',
           )
           setMessages([])
           return
@@ -382,15 +418,22 @@ export function ChatView({
         model: selectedModel || undefined,
       })
       if (created.type === 'error' || !created.payload) {
-        throw new Error('Could not create chat session')
+        const detail =
+          created.type === 'error' &&
+          created.payload &&
+          typeof created.payload === 'object' &&
+          'message' in created.payload
+            ? String((created.payload as { message: string }).message)
+            : 'Could not create chat session.'
+        throw new Error(detail)
       }
-      const session = created.payload as SessionRecord
-      sessionIdRef.current = session.id
-      setSession(session)
-      setSelectedModel(session.model ?? '')
-      onSessionChange(session)
+      const nextSession = created.payload as SessionRecord
+      sessionIdRef.current = nextSession.id
+      setSession(nextSession)
+      setSelectedModel(nextSession.model ?? '')
+      onSessionChange(nextSession)
       onSessionsRefresh()
-      return session
+      return nextSession
     },
     [agent, onSessionChange, onSessionsRefresh, selectedModel],
   )
@@ -423,7 +466,7 @@ export function ChatView({
           return
         }
 
-        const session = await ensureSession(text)
+        const activeSession = await ensureSession(text)
 
         let tabId: number | undefined
         try {
@@ -434,10 +477,9 @@ export function ChatView({
         }
 
         const request = createRequest('agent.prompt', {
-          // Durable history is reconstructed by the background from IndexedDB.
           messages: [{ role: 'user', content: text }] satisfies ChatMessage[],
           agent,
-          sessionId: session.id,
+          sessionId: activeSession.id,
           tabId,
         })
         activeRequestIdRef.current = request.id
@@ -449,9 +491,9 @@ export function ChatView({
         setStreaming(true)
         stream.postMessage(request)
 
-        if (session.title === 'New session' || session.title === 'New chat') {
+        if (activeSession.title === 'New session' || activeSession.title === 'New chat') {
           void sendRequest('session.update', {
-            id: session.id,
+            id: activeSession.id,
             title: titleFromPrompt(text),
           }).then(() => onSessionsRefresh())
         }
@@ -487,7 +529,7 @@ export function ChatView({
           setError(
             typeof result.payload === 'object' && result.payload && 'message' in result.payload
               ? String((result.payload as { message: string }).message)
-              : 'Permission reply failed',
+              : 'Permission reply failed.',
           )
         }
         setPermissionQueue((prev) => prev.filter((item) => item.requestId !== current.requestId))
@@ -522,7 +564,7 @@ export function ChatView({
         model,
       })
       if (response.type === 'error' || !response.payload) {
-        throw new Error('Could not update this chat model')
+        throw new Error('Could not update this chat’s model.')
       }
       const updated = response.payload as SessionRecord
       setSession(updated)
@@ -540,11 +582,13 @@ export function ChatView({
     }
   }
 
+  const activeAgentInfo = agents.find((item) => item.name === agent)
+
   return (
     <div className="chat">
-      <div className="chat-model-header">
-        <label className="chat-model-picker">
-          <span>Model</span>
+      <div className="chat-toolbar">
+        <label className="chat-toolbar-field chat-toolbar-model">
+          <span className="chat-toolbar-label">Model</span>
           <select
             value={selectedModel}
             disabled={loadingModels || streaming || enabledModels.length === 0}
@@ -559,13 +603,13 @@ export function ChatView({
                 {loadingModels
                   ? 'Loading models…'
                   : enabledModels.length === 0
-                    ? 'No enabled models'
+                    ? 'No models enabled'
                     : 'Choose a model'}
               </option>
             ) : null}
             {selectedModel && !selectedModelEnabled ? (
               <option value={selectedModel} disabled>
-                {selectedModel} (disabled or disconnected)
+                {selectedModel} (unavailable)
               </option>
             ) : null}
             {enabledModels.map(({ provider, models }) => (
@@ -579,19 +623,41 @@ export function ChatView({
             ))}
           </select>
         </label>
-        <span className="chat-model-scope">
-          {session?.model
-            ? 'Pinned to this chat'
-            : sessionId
-              ? 'Using fallback'
-              : 'New chat default'}
-        </span>
+
+        {agents.length > 0 && onSelectAgent ? (
+          <label
+            className="chat-toolbar-field chat-toolbar-agent"
+            title={activeAgentInfo?.description ?? `Agent: ${agent}`}
+          >
+            <span className="chat-toolbar-label">Mode</span>
+            <select
+              value={agent}
+              disabled={streaming}
+              onChange={(event) => onSelectAgent(event.target.value)}
+            >
+              {agents.map((item) => (
+                <option key={item.name} value={item.name} title={item.description ?? item.name}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </div>
+
       {selectedModel && !selectedModelEnabled ? (
         <div className="chat-model-warning">
-          This chat’s model is disabled, disconnected, or unavailable. Choose an enabled model.
+          <span>
+            This chat’s model ({selectedModel}) is disabled or its provider is disconnected.
+          </span>
+          {onOpenSettings ? (
+            <button type="button" className="chat-inline-link" onClick={onOpenSettings}>
+              Fix in Settings
+            </button>
+          ) : null}
         </div>
       ) : null}
+
       <div className="chat-messages" aria-live="polite">
         {loadingSession ? (
           <div className="chat-empty">
@@ -599,15 +665,38 @@ export function ChatView({
           </div>
         ) : messages.length === 0 ? (
           <div className="chat-empty">
-            <div className="chat-empty-icon" aria-hidden="true">
-              ◎
+            <div className="chat-empty-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="8.25" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="12" cy="12" r="2.75" fill="currentColor" />
+              </svg>
             </div>
-            <h2>What can I help with?</h2>
-            <p>
-              {enabledModels.length > 0
-                ? 'Pick a model above (or set a default in Settings), then ask the agent to read, navigate, or act on the current tab.'
-                : 'Open Settings → enable a provider (e.g. OpenCode Go), add your API key, enable a model, and set a default model if you like.'}
-            </p>
+            {enabledModels.length > 0 ? (
+              <>
+                <h2>What can I help with?</h2>
+                <p>
+                  Ask me to read, summarize, navigate, or fill forms on your active tab. You stay in
+                  control of every action.
+                </p>
+              </>
+            ) : (
+              <>
+                <h2>Connect a model to begin</h2>
+                <p>
+                  Add an API key for Anthropic, OpenAI, Gemini, or OpenCode in Settings, then enable
+                  at least one model.
+                </p>
+                {onOpenSettings ? (
+                  <button
+                    type="button"
+                    className="chat-empty-cta"
+                    onClick={onOpenSettings}
+                  >
+                    Open Settings
+                  </button>
+                ) : null}
+              </>
+            )}
           </div>
         ) : (
           messages.map((message, index) => {
@@ -624,61 +713,61 @@ export function ChatView({
             return (
               <MessageErrorBoundary key={message.id}>
                 <div className={`chat-message chat-message-${message.role}`}>
-                {message.role === 'assistant'
-                  ? segments.map((segment) => {
-                      if (segment.type === 'text') {
-                        return segment.content ? (
-                          <div
+                  {message.role === 'assistant'
+                    ? segments.map((segment) => {
+                        if (segment.type === 'text') {
+                          return segment.content ? (
+                            <div
+                              key={segment.id}
+                              className={`chat-bubble chat-bubble-assistant${
+                                isStreamingAssistant && segment.status === 'streaming'
+                                  ? ' chat-bubble-streaming'
+                                  : ''
+                              }`}
+                            >
+                              <MarkdownContent source={segment.content} />
+                            </div>
+                          ) : null
+                        }
+                        if (segment.type === 'reasoning') {
+                          return segment.content ? (
+                            <ThinkingDisclosure
+                              key={segment.id}
+                              content={segment.content}
+                              isLive={isStreamingAssistant && segment.status === 'streaming'}
+                            />
+                          ) : null
+                        }
+                        return (
+                          <ToolInspector
                             key={segment.id}
-                            className={`chat-bubble chat-bubble-assistant${
-                              isStreamingAssistant && segment.status === 'streaming'
-                                ? ' chat-bubble-streaming'
-                                : ''
-                            }`}
-                          >
-                            <MarkdownContent source={segment.content} />
-                          </div>
-                        ) : null
-                      }
-                      if (segment.type === 'reasoning') {
-                        return segment.content ? (
-                          <ThinkingDisclosure
-                            key={segment.id}
-                            content={segment.content}
-                            isLive={isStreamingAssistant && segment.status === 'streaming'}
+                            tools={[
+                              {
+                                toolCallId: segment.toolCallId,
+                                toolName: segment.toolName,
+                                args: segment.args,
+                                result: segment.result,
+                                status: segment.status,
+                              },
+                            ]}
                           />
-                        ) : null
-                      }
-                      return (
-                        <ToolInspector
-                          key={segment.id}
-                          tools={[
-                            {
-                              toolCallId: segment.toolCallId,
-                              toolName: segment.toolName,
-                              args: segment.args,
-                              result: segment.result,
-                              status: segment.status,
-                            },
-                          ]}
-                        />
-                      )
-                    })
-                  : null}
+                        )
+                      })
+                    : null}
 
-                {message.role === 'assistant' && segments.length === 0 && message.content ? (
-                  <div className="chat-bubble chat-bubble-assistant">
-                    <MarkdownContent source={message.content} />
-                  </div>
-                ) : null}
+                  {message.role === 'assistant' && segments.length === 0 && message.content ? (
+                    <div className="chat-bubble chat-bubble-assistant">
+                      <MarkdownContent source={message.content} />
+                    </div>
+                  ) : null}
 
-                {message.role === 'user' ? (
-                  <div className="chat-bubble chat-bubble-user">{message.content}</div>
-                ) : null}
+                  {message.role === 'user' ? (
+                    <div className="chat-bubble chat-bubble-user">{message.content}</div>
+                  ) : null}
 
-                {isStreamingAssistant && !hasVisibleSegment ? (
-                  <div className="chat-bubble chat-bubble-assistant">…</div>
-                ) : null}
+                  {isStreamingAssistant && !hasVisibleSegment ? (
+                    <div className="chat-bubble chat-bubble-assistant">…</div>
+                  ) : null}
                 </div>
               </MessageErrorBoundary>
             )
@@ -689,7 +778,9 @@ export function ChatView({
 
       {connectionStatus !== 'connected' ? (
         <div className="chat-connection" role="status">
-          {connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Connection lost — retrying'}
+          {connectionStatus === 'reconnecting'
+            ? 'Reconnecting to extension background…'
+            : 'Background connection lost — retrying automatically.'}
         </div>
       ) : null}
 
@@ -709,7 +800,7 @@ export function ChatView({
             if (pending && pending.type === 'tool') {
               return `Running ${pending.toolName}…`
             }
-            return 'Agent working…'
+            return 'Working…'
           })()}
         </div>
       ) : null}
@@ -724,11 +815,25 @@ export function ChatView({
         />
       ) : null}
 
-      {error ? <div className="chat-error">{error}</div> : null}
+      {error ? (
+        <div className="chat-error-wrap">
+          <ErrorBanner
+            message={error}
+            onDismiss={() => setError(null)}
+            onOpenSettings={onOpenSettings}
+            compact
+          />
+        </div>
+      ) : null}
 
       {sendDisabledReason ? (
         <div className="chat-send-hint" role="status">
-          {sendDisabledReason}
+          <span>{sendDisabledReason}</span>
+          {enabledModels.length === 0 && onOpenSettings ? (
+            <button type="button" className="chat-inline-link" onClick={onOpenSettings}>
+              Settings
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -737,13 +842,22 @@ export function ChatView({
           <textarea
             className="chat-input"
             rows={2}
-            placeholder="Message the agent…"
+            placeholder={
+              enabledModels.length === 0
+                ? 'Enable a model in Settings to start…'
+                : 'Message the agent…'
+            }
             value={input}
             disabled={streaming || loadingSession}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={onKeyDown}
           />
           <div className="chat-actions">
+            {session?.model ? (
+              <span className="chat-pinned-note" title={`Pinned to ${session.model}`}>
+                Pinned
+              </span>
+            ) : null}
             {streaming ? (
               <button type="button" className="chat-btn chat-btn-stop" onClick={stop}>
                 Stop

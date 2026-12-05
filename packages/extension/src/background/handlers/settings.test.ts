@@ -14,6 +14,7 @@ import {
   dispatchSettingsMessage,
   formatModelRef,
   parseModelRef,
+  pickProbeModelId,
   registerSettingsHandlers,
   runModelTest,
 } from './settings.js'
@@ -345,5 +346,60 @@ describe('settings handlers', () => {
     const result = await runModelTest('openai', 'gpt-4.1', { vault, config })
     expect(result.ok).toBe(false)
     expect(result.error).toMatch(/Missing API key/)
+  })
+
+  it('picks lightweight widely available probe models for anthropic and openai', () => {
+    const snapshot = getBundledSnapshot()
+    const anthropicModels = Object.entries(snapshot.anthropic!.models ?? {}).map(([id, m]) => ({
+      id,
+      name: m.name,
+      providerID: 'anthropic',
+      toolCall: Boolean(m.tool_call),
+      vision: false,
+      context: m.limit?.context ?? 0,
+    }))
+    const openaiModels = Object.entries(snapshot.openai!.models ?? {}).map(([id, m]) => ({
+      id,
+      name: m.name,
+      providerID: 'openai',
+      toolCall: Boolean(m.tool_call),
+      vision: false,
+      context: m.limit?.context ?? 0,
+    }))
+
+    expect(pickProbeModelId('anthropic', anthropicModels)).toBe('claude-haiku-4-5-20251001')
+    expect(pickProbeModelId('openai', openaiModels)).toBe('gpt-4o-mini')
+  })
+
+  it('rejects sk-ant-oat Claude OAuth tokens with clear guidance', async () => {
+    await expect(
+      dispatchSettingsMessage(
+        bus,
+        createRequest('provider.test', {
+          providerId: 'anthropic',
+          secret: 'sk-ant-oat01-exampletoken',
+        }),
+      ),
+    ).rejects.toThrow(/console\.anthropic\.com\/settings\/keys/)
+  })
+
+  it('clears legacy oauth token when connecting a verified API key so key is not shadowed', async () => {
+    await vault.set('openai', JSON.stringify({ accessToken: 'legacy-jwt' }), 'oauth')
+    generateTextMock.mockResolvedValue({ text: 'connected' } as never)
+
+    const connected = await dispatchSettingsMessage(
+      bus,
+      createRequest('provider.connect', {
+        providerId: 'openai',
+        secret: 'sk-live-real-key',
+      }),
+    )
+    expect(connected.type).toBe('provider.connect')
+    expect(await vault.get('openai', 'oauth')).toBeUndefined()
+    expect(await vault.get('openai')).toEqual({
+      providerId: 'openai',
+      secret: 'sk-live-real-key',
+      type: 'api',
+    })
   })
 })

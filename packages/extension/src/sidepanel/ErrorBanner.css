@@ -1,0 +1,171 @@
+.error-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--err) 36%, var(--border));
+  border-left: 3px solid var(--err);
+  background: color-mix(in srgb, var(--err) 8%, var(--bg-elevated));
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.error-banner-compact {
+  padding: 10px 12px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.error-banner-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.error-banner-icon {
+  color: var(--err);
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.error-banner-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--err);
+  word-break: break-word;
+}
+
+.error-banner-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.error-banner-dismiss:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.error-banner-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.error-banner-fix {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.error-banner-fix strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.error-banner-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
+.error-banner-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.error-banner-action {
+  appearance: none;
+  align-self: flex-start;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.error-banner-action:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.error-banner-details {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.error-banner-details summary {
+  width: fit-content;
+  cursor: pointer;
+  user-select: none;
+  color: var(--muted);
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.error-banner-details summary:hover {
+  color: var(--text-secondary);
+}
+
+.error-banner-details-body {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.error-banner-details code {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.error-banner-copy {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.error-banner-copy:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}

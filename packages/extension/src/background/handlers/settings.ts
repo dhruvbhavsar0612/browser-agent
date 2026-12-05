@@ -6,18 +6,21 @@ import {
   createResponse,
   credentialSecretToApiKey,
   fetchOpenAICompatibleModels,
+  formatProviderErrorText,
   getBundledSnapshot,
   generateText,
   getModel,
   isCredentialProviderId,
   isModelEnabled,
   isOpenCodeProviderId,
+  MissingApiKeyError,
   OPENCODE_PROVIDER_DEFAULTS,
   providerInfoFromEnabledConfig,
   resolveProviderBaseURL,
   isSecureRemoteUrl,
   type Envelope,
   type ModelDiscoverySource,
+  type ModelInfo,
   type ProviderDiscoveryResult,
   type ProviderInfo,
   type VaultListEntry,
@@ -197,17 +200,109 @@ export async function discoverProviderModels(
   })
 }
 
+const PREFERRED_PROBE_MODELS: Record<string, readonly string[]> = {
+  anthropic: [
+    'claude-haiku-4-5-20251001',
+    'claude-haiku-4-5',
+    'claude-3-5-haiku-latest',
+    'claude-sonnet-4-5',
+    'claude-sonnet-4-5-20250929',
+    'claude-sonnet-4-6',
+  ],
+  openai: [
+    'gpt-4o-mini',
+    'gpt-4.1-mini',
+    'gpt-4.1-nano',
+    'gpt-4o',
+    'gpt-5-mini',
+    'gpt-5.4-nano',
+    'gpt-3.5-turbo',
+  ],
+  google: [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-lite-latest',
+  ],
+  openrouter: [
+    'openai/gpt-4o-mini',
+    'openai/gpt-4.1-nano',
+    'google/gemini-2.5-flash',
+    'meta-llama/llama-3.1-8b-instruct',
+  ],
+}
+
+export function pickProbeModelId(providerId: string, models: ModelInfo[]): string {
+  const byId = new Set(models.map((m) => m.id))
+  const preferred = PREFERRED_PROBE_MODELS[providerId] ?? []
+  for (const candidate of preferred) {
+    if (byId.has(candidate)) return candidate
+  }
+
+  if (providerId === 'anthropic') {
+    const haiku = models.find((m) => /haiku/i.test(m.id))
+    if (haiku) return haiku.id
+    const sonnet = models.find((m) => /sonnet/i.test(m.id))
+    if (sonnet) return sonnet.id
+  }
+
+  if (providerId === 'openai') {
+    const standard = models.find(
+      (m) => /^gpt-/i.test(m.id) && !/image|realtime|audio|search|deep-research|pro$/i.test(m.id),
+    )
+    if (standard) return standard.id
+  }
+
+  if (providerId === 'google') {
+    const flash = models.find((m) => /flash/i.test(m.id) && !/image/i.test(m.id))
+    if (flash) return flash.id
+  }
+
+  return models[0]?.id ?? ''
+}
+
+async function fetchAnthropicFallbackModelId(apiKey: string, baseURL?: string): Promise<string | null> {
+  try {
+    const root = (baseURL?.trim() || 'https://api.anthropic.com/v1').replace(/\/+$/, '')
+    const res = await fetch(`${root}/models`, {
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+        Accept: 'application/json',
+      },
+    })
+    if (!res.ok) return null
+    const body = (await res.json()) as { data?: Array<{ id?: string }> }
+    const ids = (body.data ?? []).map((item) => item.id).filter((id): id is string => Boolean(id))
+    if (ids.length === 0) return null
+    const haiku = ids.find((id) => /haiku/i.test(id))
+    if (haiku) return haiku
+    const sonnet = ids.find((id) => /sonnet/i.test(id))
+    return sonnet ?? ids[0] ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function runModelTest(
   providerID: string,
   modelID: string,
   deps: { vault: CredentialVault; config: ConfigService },
 ): Promise<{ ok: boolean; text?: string; error?: string }> {
+  let providerName = providerID
+  let baseURL: string | undefined
+  let credentialType: 'api' | 'oauth' | undefined
   try {
     const appConfig = await deps.config.get()
     if (!isModelEnabled(appConfig, providerID, modelID)) {
       throw new Error(`Model "${providerID}/${modelID}" is not enabled`)
     }
+    const cred = await deps.vault.get(providerID)
+    credentialType = cred?.type
     const options = await resolveModelOptions(providerID, deps.vault, deps.config)
+    providerName = options.name ?? providerID
+    baseURL = options.baseURL
     const model = await getModel(providerID, modelID, {
       ...options,
       sessionID: 'model-test',
@@ -221,7 +316,19 @@ export async function runModelTest(
     const text = result.text.trim()
     return { ok: true, text: text || '(empty response)' }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    if (err instanceof MissingApiKeyError) {
+      return { ok: false, error: err.message }
+    }
+    return {
+      ok: false,
+      error: formatProviderErrorText(err, {
+        providerId: providerID,
+        providerName,
+        modelId: modelID,
+        baseURL,
+        credentialType,
+      }),
+    }
   }
 }
 
@@ -247,12 +354,28 @@ export async function probeProviderConnection(
 
   const configuredSecret = draft.secret?.trim()
   const storedCredential = configuredSecret ? null : await deps.vault.get(providerId)
+  const credentialType: 'api' | 'oauth' | undefined = configuredSecret
+    ? 'api'
+    : storedCredential?.type
   const apiKey = configuredSecret
     ? configuredSecret
     : storedCredential
       ? credentialSecretToApiKey(storedCredential.secret, storedCredential.type)
       : undefined
   const baseURL = resolveProviderBaseURL(providerId, draft.api)
+  const providerName = draft.name?.trim() || providerId
+
+  if (providerId === 'anthropic' && apiKey?.startsWith('sk-ant-oat')) {
+    throw new Error(
+      [
+        'Claude OAuth token cannot be used as an Anthropic API key',
+        'Keys starting with "sk-ant-oat" are Claude CLI OAuth tokens, which Anthropic blocks for direct browser API requests.',
+        'How to fix: Create a standard API key (starts with sk-ant-api) at https://console.anthropic.com/settings/keys and paste it here.',
+        'Details: provider=anthropic | token_prefix=sk-ant-oat',
+      ].join('\n'),
+    )
+  }
+
   const headers = draft.headers ?? {}
   for (const [name, value] of Object.entries(headers)) {
     if (!name.trim() || typeof value !== 'string') {
@@ -281,7 +404,7 @@ export async function probeProviderConnection(
       ...catalogProvider,
       name: draft.name?.trim() || catalogProvider.name,
     }
-    testModelId = catalogProvider.models[0].id
+    testModelId = pickProbeModelId(providerId, catalogProvider.models)
   } else {
     const resolvedURL = baseURL?.trim()
     if (!resolvedURL) {
@@ -290,31 +413,79 @@ export async function probeProviderConnection(
     if (isCredentialProviderId(providerId) && !apiKey) {
       throw new Error(`Add an API key for ${draft.name?.trim() || providerId} first.`)
     }
-    provider = await fetchOpenAICompatibleModels({
-      baseURL: resolvedURL,
-      apiKey,
-      headers,
-      providerID: providerId,
-      name: draft.name?.trim() || providerId,
-    })
-    testModelId = provider.models[0]?.id ?? ''
+    try {
+      provider = await fetchOpenAICompatibleModels({
+        baseURL: resolvedURL,
+        apiKey,
+        headers,
+        providerID: providerId,
+        name: providerName,
+      })
+    } catch (err) {
+      throw new Error(
+        formatProviderErrorText(err, {
+          providerId,
+          providerName,
+          baseURL: resolvedURL,
+          credentialType,
+        }),
+      )
+    }
+    testModelId = pickProbeModelId(providerId, provider.models)
     if (!testModelId) throw new Error('The provider returned no models.')
   }
 
-  const model = await getModel(providerId, testModelId, {
-    apiKey,
-    baseURL,
-    headers,
-    name: draft.name?.trim() || provider.name,
-    sessionID: 'provider-connection-test',
-    requestID: 'provider-connection-test',
-  })
-  const result = await generateText({
-    model,
-    prompt: 'Reply with exactly: connected',
-    maxOutputTokens: 8,
-  })
-  return { provider, text: result.text.trim() || 'Connection succeeded.' }
+  const runProbe = async (modelIdToTest: string) => {
+    const model = await getModel(providerId, modelIdToTest, {
+      apiKey,
+      baseURL,
+      headers,
+      name: draft.name?.trim() || provider.name,
+      sessionID: 'provider-connection-test',
+      requestID: 'provider-connection-test',
+    })
+    return generateText({
+      model,
+      prompt: 'Reply with exactly: connected',
+      maxOutputTokens: 32,
+    })
+  }
+
+  try {
+    const result = await runProbe(testModelId)
+    return { provider, text: result.text.trim() || 'Connection succeeded.' }
+  } catch (err) {
+    // If Anthropic's bundled probe model isn't enabled on this account, query /v1/models and retry once.
+    const status = (err as { statusCode?: number; status?: number } | null)?.statusCode
+    if (providerId === 'anthropic' && apiKey && (status === 404 || /not_found/i.test(String(err)))) {
+      const fallbackModelId = await fetchAnthropicFallbackModelId(apiKey, baseURL)
+      if (fallbackModelId && fallbackModelId !== testModelId) {
+        try {
+          const retryResult = await runProbe(fallbackModelId)
+          return { provider, text: retryResult.text.trim() || 'Connection succeeded.' }
+        } catch (retryErr) {
+          throw new Error(
+            formatProviderErrorText(retryErr, {
+              providerId,
+              providerName: provider.name,
+              modelId: fallbackModelId,
+              baseURL,
+              credentialType,
+            }),
+          )
+        }
+      }
+    }
+    throw new Error(
+      formatProviderErrorText(err, {
+        providerId,
+        providerName: provider.name,
+        modelId: testModelId,
+        baseURL,
+        credentialType,
+      }),
+    )
+  }
 }
 
 async function connectProviderDraft(
@@ -343,7 +514,12 @@ async function connectProviderDraft(
     ]),
   )
   const previousCredential = secret ? await deps.vault.get(providerId, 'api') : undefined
-  if (secret) await deps.vault.set(providerId, secret)
+  const previousOAuth = secret ? await deps.vault.get(providerId, 'oauth') : undefined
+  if (secret) {
+    await deps.vault.set(providerId, secret, 'api')
+    // Clear stale OAuth token so the verified API key is not shadowed by an unusable OAuth session.
+    if (previousOAuth) await deps.vault.delete(providerId, 'oauth')
+  }
   let providerConfig: Awaited<ReturnType<ConfigService['get']>>
   try {
     providerConfig = await deps.config.set({
@@ -361,6 +537,7 @@ async function connectProviderDraft(
     if (secret) {
       if (previousCredential) await deps.vault.set(providerId, previousCredential.secret, 'api')
       else await deps.vault.delete(providerId, 'api')
+      if (previousOAuth) await deps.vault.set(providerId, previousOAuth.secret, 'oauth')
     }
     throw error
   }

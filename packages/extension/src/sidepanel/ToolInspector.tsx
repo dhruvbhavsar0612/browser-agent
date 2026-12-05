@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 
 export type ToolStreamEvent =
   | { kind: 'tool-call'; toolCallId: string; toolName: string; args?: unknown }
@@ -22,52 +22,133 @@ function formatJson(value: unknown): string {
   }
 }
 
-function ToolRow({ tool }: { tool: ToolGroup }) {
-  const [expanded, setExpanded] = useState(tool.status === 'pending')
+function summarizeArgs(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null
+  const record = args as Record<string, unknown>
+  const candidates = [
+    record.url,
+    record.query,
+    record.pattern,
+    record.text,
+    record.selector,
+    record.refId,
+    record.tabId != null ? `tab ${String(record.tabId)}` : undefined,
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const cleaned = candidate.replace(/^https?:\/\//, '').trim()
+      return cleaned.length > 36 ? `${cleaned.slice(0, 33)}…` : cleaned
+    }
+  }
+  return null
+}
+
+function Chevron({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      className={`tool-chevron${expanded ? ' is-open' : ''}`}
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M4.5 2.75L7.75 6L4.5 9.25"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function StatusGlyph({ status }: { status: 'pending' | 'done' | 'error' }) {
+  if (status === 'pending') {
+    return <span className="tool-spinner" aria-hidden="true" />
+  }
+  if (status === 'error') {
+    return (
+      <svg
+        className="tool-glyph tool-glyph-error"
+        width="12"
+        height="12"
+        viewBox="0 0 12 12"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="6" cy="6" r="4.5" stroke="currentColor" strokeWidth="1.25" />
+        <path d="M6 3.75v2.6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        <circle cx="6" cy="8.45" r="0.65" fill="currentColor" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      className="tool-glyph tool-glyph-done"
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M2.75 6.25L5 8.5L9.25 3.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function ToolRow({ tool, nested = false }: { tool: ToolGroup; nested?: boolean }) {
+  const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   const hasDetails = tool.args != null || tool.result != null
   const running = tool.status === 'pending'
-
-  useEffect(() => {
-    if (running) setExpanded(true)
-  }, [running])
+  const argPreview = summarizeArgs(tool.args)
 
   return (
-    <div className={`tool-row${running ? ' tool-row-running' : ''}`} aria-busy={running}>
+    <div
+      className={`tool-row${nested ? ' tool-row-nested' : ''}${running ? ' tool-row-running' : ''}`}
+      role="listitem"
+      aria-busy={running}
+    >
       <button
         type="button"
         className="tool-toggle"
         aria-expanded={expanded}
-        aria-controls={hasDetails ? panelId : undefined}
+        aria-controls={hasDetails || running ? panelId : undefined}
         disabled={!hasDetails && !running}
         onClick={() => setExpanded((prev) => !prev)}
       >
-        <span className="tool-chevron" aria-hidden="true">
-          ▶
-        </span>
-        {running ? <span className="tool-spinner" aria-hidden="true" /> : null}
+        <Chevron expanded={expanded} />
+        <StatusGlyph status={tool.status} />
         <span className="tool-name">{tool.toolName}</span>
-        <span className={`tool-status tool-status-${tool.status}`}>
-          {tool.status === 'pending' ? 'Running' : tool.status === 'error' ? 'Error' : 'Done'}
-        </span>
+        {argPreview ? <span className="tool-arg-preview">{argPreview}</span> : null}
+        {tool.status === 'error' ? <span className="tool-state-error">Failed</span> : null}
       </button>
+
       {expanded && (hasDetails || running) ? (
         <div id={panelId} className="tool-details">
           {running && tool.args == null && tool.result == null ? (
             <div className="tool-detail-block">
               <span className="tool-detail-label">Status</span>
-              <pre className="tool-detail-code">Working in the background…</pre>
+              <pre className="tool-detail-code">Running…</pre>
             </div>
           ) : null}
           {tool.args != null ? (
             <div className="tool-detail-block">
-              <span className="tool-detail-label">Arguments</span>
+              <span className="tool-detail-label">Input</span>
               <pre className="tool-detail-code">{formatJson(tool.args)}</pre>
             </div>
           ) : null}
           {tool.result != null ? (
             <div className="tool-detail-block">
-              <span className="tool-detail-label">Result</span>
+              <span className="tool-detail-label">Output</span>
               <pre className="tool-detail-code">{formatJson(tool.result)}</pre>
             </div>
           ) : null}
@@ -78,13 +159,65 @@ function ToolRow({ tool }: { tool: ToolGroup }) {
 }
 
 export function ToolInspector({ tools }: { tools: ToolGroup[] }) {
+  const [groupExpanded, setGroupExpanded] = useState(false)
+  const groupPanelId = useId()
+
   if (tools.length === 0) return null
 
+  if (tools.length === 1) {
+    return (
+      <div className="tool-list" role="list">
+        <ToolRow tool={tools[0]!} />
+      </div>
+    )
+  }
+
+  const runningTool = [...tools].reverse().find((tool) => tool.status === 'pending')
+  const errorCount = tools.filter((tool) => tool.status === 'error').length
+  const doneCount = tools.filter((tool) => tool.status !== 'pending').length
+  const groupStatus: 'pending' | 'done' | 'error' = runningTool
+    ? 'pending'
+    : errorCount > 0
+      ? 'error'
+      : 'done'
+
+  const uniqueNames = [...new Set(tools.map((tool) => tool.toolName))]
+  const previewNames =
+    uniqueNames.length > 3
+      ? `${uniqueNames.slice(0, 3).join(', ')} +${uniqueNames.length - 3}`
+      : uniqueNames.join(', ')
+
+  const summaryText = runningTool
+    ? `Running ${runningTool.toolName} (${Math.min(doneCount + 1, tools.length)}/${tools.length})`
+    : errorCount > 0
+      ? `Used ${tools.length} tools (${errorCount} failed)`
+      : `Used ${tools.length} tools`
+
   return (
-    <div className="tool-list" role="list">
-      {tools.map((tool) => (
-        <ToolRow key={tool.toolCallId} tool={tool} />
-      ))}
+    <div
+      className={`tool-group${groupStatus === 'pending' ? ' tool-group-running' : ''}`}
+      aria-busy={groupStatus === 'pending'}
+    >
+      <button
+        type="button"
+        className="tool-group-toggle"
+        aria-expanded={groupExpanded}
+        aria-controls={groupPanelId}
+        onClick={() => setGroupExpanded((prev) => !prev)}
+      >
+        <Chevron expanded={groupExpanded} />
+        <StatusGlyph status={groupStatus} />
+        <span className="tool-group-summary">{summaryText}</span>
+        {!runningTool ? <span className="tool-group-preview">{previewNames}</span> : null}
+      </button>
+
+      {groupExpanded ? (
+        <div id={groupPanelId} className="tool-group-body" role="list">
+          {tools.map((tool) => (
+            <ToolRow key={tool.toolCallId} tool={tool} nested />
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }

@@ -3,43 +3,10 @@
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
 .settings-page-inner {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 0 clamp(16px, 3vw, 40px) 72px;
-}
-
-.settings-page .settings h1 {
-  font-size: clamp(26px, 2.8vw, 32px);
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  color: var(--text);
-  margin-bottom: 6px;
-}
-
-.settings-page .settings-lede {
-  font-size: 14px;
-  margin-bottom: 0;
-}
-
-.settings-page .settings-subsection-title,
-.settings-page .mcp-list-label {
-  color: var(--text-secondary);
-  font-size: 13px;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.settings-page .settings-provider {
-  background: var(--bg-elevated);
-  border-color: var(--border);
-  box-shadow: var(--shadow);
-}
-
-.settings-page .settings-provider:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  min-height: 100vh;
 }

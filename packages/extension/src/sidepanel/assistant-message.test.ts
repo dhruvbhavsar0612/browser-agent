@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AssistantMessageSegment, PartRecord, StreamEvent } from '@browser-agent/core'
 import {
   assistantSegmentsText,
+  groupRenderSegments,
   reduceAssistantSegments,
   transcriptToMessages,
 } from './assistant-message.js'
@@ -251,5 +252,28 @@ describe('transcriptToMessages', () => {
         },
       ],
     })
+  })
+})
+
+describe('groupRenderSegments', () => {
+  it('merges consecutive tool calls (including across whitespace text) into one collapsible group', () => {
+    const segments = reduce([
+      { kind: 'tool-call', segmentId: 't1', toolCallId: 'c1', toolName: 'tabs_list', args: {} },
+      { kind: 'tool-result', segmentId: 't1', toolCallId: 'c1', result: [] },
+      { kind: 'text-delta', segmentId: 'ws', text: '   \n ' },
+      { kind: 'tool-call', segmentId: 't2', toolCallId: 'c2', toolName: 'page_read', args: {} },
+      { kind: 'tool-result', segmentId: 't2', toolCallId: 'c2', result: 'ok' },
+      { kind: 'text-delta', segmentId: 'ans', text: 'Here is the summary.' },
+      { kind: 'tool-call', segmentId: 't3', toolCallId: 'c3', toolName: 'click', args: {} },
+    ])
+
+    const grouped = groupRenderSegments(segments)
+    expect(grouped.map((item) => item.kind)).toEqual(['tool-group', 'text', 'tool-group'])
+    if (grouped[0]?.kind === 'tool-group') {
+      expect(grouped[0].tools.map((t) => t.toolName)).toEqual(['tabs_list', 'page_read'])
+    }
+    if (grouped[2]?.kind === 'tool-group') {
+      expect(grouped[2].tools.map((t) => t.toolName)).toEqual(['click'])
+    }
   })
 })

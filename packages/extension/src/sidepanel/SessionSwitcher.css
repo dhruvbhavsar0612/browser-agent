@@ -2,37 +2,36 @@
   position: relative;
   z-index: 61;
   min-width: 0;
-  max-width: 160px;
+  max-width: 220px;
 }
 
 .session-switcher-trigger {
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   max-width: 100%;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
+  height: 28px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
-  padding: 4px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 0 7px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition:
-    border-color var(--motion-fast) var(--ease-out),
-    background-color var(--motion-fast) var(--ease-out),
-    box-shadow var(--motion-fast) var(--ease-out);
+  transition: background-color var(--motion-fast) var(--ease-out);
 }
 
 .session-switcher-trigger:hover,
 .session-switcher-trigger[aria-expanded='true'] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-soft);
+  background: var(--bg-subtle);
 }
 
-.session-switcher-trigger[aria-expanded='true'] {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+.session-switcher-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .session-switcher-title {
@@ -56,38 +55,38 @@
 
 .session-switcher-menu {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 5px);
   left: 0;
-  z-index: 40;
-  width: min(280px, calc(100vw - 28px));
-  max-height: min(340px, 55vh);
+  z-index: 80;
+  width: min(270px, calc(100vw - 24px));
+  max-height: min(340px, 56vh);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
-  box-shadow:
-    var(--shadow-elevated),
-    0 16px 40px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-elevated);
   animation: session-menu-in var(--motion-fast) var(--ease-out) both;
 }
 
 @keyframes session-menu-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.98);
+    transform: translateY(-4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
 .session-switcher-new {
   border-bottom: 1px solid var(--border);
-  font-weight: 560;
+  border-radius: 0;
+  font-weight: 500;
   color: var(--accent);
+  padding: 8px 11px;
 }
 
 .session-switcher-list {
@@ -97,7 +96,7 @@
   overflow-y: auto;
   max-height: 280px;
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .session-switcher-list::-webkit-scrollbar {
@@ -105,14 +104,14 @@
 }
 
 .session-switcher-list::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: var(--border-strong);
   border-radius: 4px;
 }
 
 .session-switcher-row {
   display: grid;
   grid-template-columns: 1fr auto;
-  align-items: stretch;
+  align-items: center;
   gap: 2px;
 }
 
@@ -121,27 +120,29 @@
   width: 100%;
   border: none;
   background: transparent;
-  color: var(--text);
+  color: var(--text-secondary);
   font: inherit;
   font-size: 12px;
   text-align: left;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   transition: background-color var(--motion-fast) var(--ease-out);
 }
 
-.session-switcher-item:hover,
-.session-switcher-item.active {
-  background: var(--accent-soft);
+.session-switcher-item:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
 }
 
 .session-switcher-item.active {
-  color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 500;
 }
 
 .session-switcher-item-title {
@@ -151,9 +152,9 @@
 }
 
 .session-switcher-item-meta {
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--muted);
-  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .session-switcher-delete {
@@ -162,10 +163,11 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
-  width: 28px;
-  border-radius: var(--radius-sm);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
   opacity: 0;
   transition:
@@ -181,7 +183,7 @@
 
 .session-switcher-delete:hover {
   color: var(--err);
-  background: color-mix(in srgb, var(--err) 10%, transparent);
+  background: var(--err-soft);
 }
 
 .session-switcher-empty {

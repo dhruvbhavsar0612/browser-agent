@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createRequest,
   listEnabledModelGroups,
-  type AgentInfo,
   type AppConfigType,
   type ChatMessage,
   type Envelope,
@@ -18,13 +17,16 @@ import { sendRequest } from './client.js'
 import { ErrorBanner } from './ErrorBanner.js'
 import { MarkdownContent } from './markdown.js'
 import { MessageErrorBoundary } from './MessageErrorBoundary.js'
+import { ModelPicker } from './ModelPicker.js'
 import { PermissionAskBanner, type PermissionAskRequest } from './PermissionAsk.js'
 import { ThinkingDisclosure } from './ThinkingDisclosure.js'
 import { ToolInspector } from './ToolInspector.js'
 import { ManagedStreamConnection } from './stream-connection.js'
 import { applyConnectionStatusToRun, reconcileLiveMessages } from './chat-stream.js'
+import { AGENT_MODES, agentNameForMode, type AgentMode } from './modes.js'
 import {
   assistantSegmentsText,
+  groupRenderSegments,
   reduceAssistantSegments,
   transcriptToMessages,
   type TranscriptRow,
@@ -43,9 +45,8 @@ function titleFromPrompt(text: string): string {
 }
 
 export type ChatViewProps = {
-  agents?: AgentInfo[]
-  selectedAgent?: string
-  onSelectAgent?: (agent: string) => void
+  agentMode: AgentMode
+  onSelectMode: (mode: AgentMode) => void
   onOpenSettings?: () => void
   sessionId: string | null
   onSessionChange: (session: SessionRecord | null) => void
@@ -53,15 +54,14 @@ export type ChatViewProps = {
 }
 
 export function ChatView({
-  agents = [],
-  selectedAgent,
-  onSelectAgent,
+  agentMode,
+  onSelectMode,
   onOpenSettings,
   sessionId,
   onSessionChange,
   onSessionsRefresh,
 }: ChatViewProps) {
-  const agent = selectedAgent ?? 'act'
+  const agent = agentNameForMode(agentMode)
   const [messages, setMessages] = useState<UiMessage[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -71,7 +71,6 @@ export function ChatView({
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [config, setConfig] = useState<AppConfigType | null>(null)
   const [providers, setProviders] = useState<ProviderInfo[]>([])
-  const [session, setSession] = useState<SessionRecord | null>(null)
   const [selectedModel, setSelectedModel] = useState('')
   const [loadingModels, setLoadingModels] = useState(true)
   const [compactionStatus, setCompactionStatus] = useState<string | null>(null)
@@ -82,6 +81,7 @@ export function ChatView({
   >('connected')
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const streamRef = useRef<ManagedStreamConnection | null>(null)
   const activeRequestIdRef = useRef<string | null>(null)
   const activeMessageIdRef = useRef<string | null>(null)
@@ -89,7 +89,7 @@ export function ChatView({
   const streamingRef = useRef(false)
   const sessionIdRef = useRef(sessionId)
 
-  const isDecoupled = Boolean(config?.decoupledMode || agent === 'system1')
+  const isDecoupled = Boolean(config?.decoupledMode)
   const isS2Active = Boolean(
     s2Task &&
       (s2Task.status === 'queued' ||
@@ -113,28 +113,6 @@ export function ChatView({
     [enabledModels, selectedModel],
   )
 
-  const sendDisabledReason = useMemo((): string | null => {
-    if (streaming || loadingSession) return null
-    if (loadingModels) return 'Loading models…'
-    if (!selectedModel) {
-      if (enabledModels.length === 0) {
-        return 'Connect a provider and enable a model in Settings to start chatting.'
-      }
-      return 'Choose a model above to send a message.'
-    }
-    if (!selectedModelEnabled) {
-      return 'The selected model is disabled or its provider is disconnected. Pick another model above or update Settings.'
-    }
-    return null
-  }, [
-    enabledModels.length,
-    loadingModels,
-    loadingSession,
-    selectedModel,
-    selectedModelEnabled,
-    streaming,
-  ])
-
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [])
@@ -154,6 +132,13 @@ export function ChatView({
   useEffect(() => {
     s2TaskRef.current = s2Task
   }, [s2Task])
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [input])
 
   const loadModelsAndConfig = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -178,7 +163,6 @@ export function ChatView({
           : null
         setConfig(nextConfig)
         setProviders(nextProviders)
-        setSession(activeSession)
 
         const groups = listEnabledModelGroups(nextConfig, nextProviders)
         const firstAvailable = groups[0]?.models[0]
@@ -220,7 +204,6 @@ export function ChatView({
     void loadModelsAndConfig()
   }, [loadModelsAndConfig])
 
-  // Stay in sync immediately when providers or models are changed in the Settings tab
   useEffect(() => {
     if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return
     const onChanged = () => {
@@ -591,7 +574,6 @@ export function ChatView({
         const sessions = (listed.payload ?? []) as SessionRecord[]
         const found = sessions.find((item) => item.id === existingId)
         if (found) {
-          setSession(found)
           return found
         }
       }
@@ -613,7 +595,6 @@ export function ChatView({
       }
       const nextSession = created.payload as SessionRecord
       sessionIdRef.current = nextSession.id
-      setSession(nextSession)
       setSelectedModel(nextSession.model ?? '')
       onSessionChange(nextSession)
       onSessionsRefresh()
@@ -780,7 +761,6 @@ export function ChatView({
         throw new Error('Could not update this chat’s model.')
       }
       const updated = response.payload as SessionRecord
-      setSession(updated)
       setSelectedModel(updated.model ?? model)
       onSessionChange(updated)
       onSessionsRefresh()
@@ -795,77 +775,21 @@ export function ChatView({
     }
   }
 
-  const activeAgentInfo = agents.find((item) => item.name === agent)
+  const canSend =
+    Boolean(input.trim()) &&
+    !loadingSession &&
+    !loadingModels &&
+    Boolean(selectedModel) &&
+    selectedModelEnabled
 
   return (
     <div className="chat">
-      <div className="chat-toolbar">
-        <label className="chat-toolbar-field chat-toolbar-model">
-          <span className="chat-toolbar-label">Model</span>
-          <select
-            value={selectedModel}
-            disabled={loadingModels || streaming || enabledModels.length === 0}
-            onChange={(event) =>
-              void switchModel(event.target.value).catch((err) =>
-                setError(err instanceof Error ? err.message : String(err)),
-              )
-            }
-          >
-            {!selectedModel ? (
-              <option value="">
-                {loadingModels
-                  ? 'Loading models…'
-                  : enabledModels.length === 0
-                    ? 'No models enabled'
-                    : 'Choose a model'}
-              </option>
-            ) : null}
-            {selectedModel && !selectedModelEnabled ? (
-              <option value={selectedModel} disabled>
-                {selectedModel} (unavailable)
-              </option>
-            ) : null}
-            {enabledModels.map(({ provider, models }) => (
-              <optgroup key={provider.id} label={provider.name}>
-                {models.map((model) => (
-                  <option key={`${provider.id}/${model.id}`} value={`${provider.id}/${model.id}`}>
-                    {model.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
-
-        {agents.length > 0 && onSelectAgent ? (
-          <label
-            className="chat-toolbar-field chat-toolbar-agent"
-            title={activeAgentInfo?.description ?? `Agent: ${agent}`}
-          >
-            <span className="chat-toolbar-label">Mode</span>
-            <select
-              value={agent}
-              disabled={streaming}
-              onChange={(event) => onSelectAgent(event.target.value)}
-            >
-              {agents.map((item) => (
-                <option key={item.name} value={item.name} title={item.description ?? item.name}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-      </div>
-
       {selectedModel && !selectedModelEnabled ? (
-        <div className="chat-model-warning">
-          <span>
-            This chat’s model ({selectedModel}) is disabled or its provider is disconnected.
-          </span>
+        <div className="chat-banner-warn" role="status">
+          <span>Selected model is disabled or disconnected.</span>
           {onOpenSettings ? (
             <button type="button" className="chat-inline-link" onClick={onOpenSettings}>
-              Fix in Settings
+              Open Settings
             </button>
           ) : null}
         </div>
@@ -874,31 +798,23 @@ export function ChatView({
       <div className="chat-messages" aria-live="polite">
         {loadingSession ? (
           <div className="chat-empty">
-            <p>Loading chat…</p>
+            <p className="chat-empty-muted">Loading conversation…</p>
           </div>
         ) : messages.length === 0 ? (
           <div className="chat-empty">
-            <div className="chat-empty-mark" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="8.25" stroke="currentColor" strokeWidth="1.5" />
-                <circle cx="12" cy="12" r="2.75" fill="currentColor" />
-              </svg>
-            </div>
             {enabledModels.length > 0 ? (
               <>
-                <h2>What can I help with?</h2>
+                <h2>{agentMode === 'ask' ? 'Ask about this page' : 'What should I do?'}</h2>
                 <p>
-                  Ask me to read, summarize, navigate, or fill forms on your active tab. You stay in
-                  control of every action.
+                  {agentMode === 'ask'
+                    ? 'Read, compare, and summarize open tabs without modifying the page.'
+                    : 'Navigate, click, fill forms, and complete tasks on your active tab.'}
                 </p>
               </>
             ) : (
               <>
-                <h2>Connect a model to begin</h2>
-                <p>
-                  Add an API key for Anthropic, OpenAI, Gemini, or OpenCode in Settings, then enable
-                  at least one model.
-                </p>
+                <h2>Connect a model</h2>
+                <p>Add an API key in Settings and enable a model to start chatting.</p>
                 {onOpenSettings ? (
                   <button
                     type="button"
@@ -915,71 +831,59 @@ export function ChatView({
           messages.map((message, index) => {
             const isStreamingAssistant =
               streaming && index === messages.length - 1 && message.role === 'assistant'
-            const segments = message.segments ?? []
-            const hasVisibleSegment = segments.some(
-              (segment) =>
-                segment.type === 'tool' ||
-                ((segment.type === 'text' || segment.type === 'reasoning') &&
-                  Boolean(segment.content)),
-            )
+            const renderSegments =
+              message.role === 'assistant' ? groupRenderSegments(message.segments ?? []) : []
+            const hasVisibleSegment = renderSegments.length > 0
 
             return (
               <MessageErrorBoundary key={message.id}>
                 <div className={`chat-message chat-message-${message.role}`}>
                   {message.role === 'assistant'
-                    ? segments.map((segment) => {
-                        if (segment.type === 'text') {
-                          return segment.content ? (
+                    ? renderSegments.map((segment) => {
+                        if (segment.kind === 'text') {
+                          return (
                             <div
                               key={segment.id}
-                              className={`chat-bubble chat-bubble-assistant${
+                              className={`chat-prose${
                                 isStreamingAssistant && segment.status === 'streaming'
-                                  ? ' chat-bubble-streaming'
+                                  ? ' chat-prose-streaming'
                                   : ''
                               }`}
                             >
                               <MarkdownContent source={segment.content} />
                             </div>
-                          ) : null
+                          )
                         }
-                        if (segment.type === 'reasoning') {
-                          return segment.content ? (
+                        if (segment.kind === 'reasoning') {
+                          return (
                             <ThinkingDisclosure
                               key={segment.id}
                               content={segment.content}
                               isLive={isStreamingAssistant && segment.status === 'streaming'}
                             />
-                          ) : null
+                          )
                         }
-                        return (
-                          <ToolInspector
-                            key={segment.id}
-                            tools={[
-                              {
-                                toolCallId: segment.toolCallId,
-                                toolName: segment.toolName,
-                                args: segment.args,
-                                result: segment.result,
-                                status: segment.status,
-                              },
-                            ]}
-                          />
-                        )
+                        return <ToolInspector key={segment.id} tools={segment.tools} />
                       })
                     : null}
 
-                  {message.role === 'assistant' && segments.length === 0 && message.content ? (
-                    <div className="chat-bubble chat-bubble-assistant">
+                  {message.role === 'assistant' &&
+                  renderSegments.length === 0 &&
+                  message.content ? (
+                    <div className="chat-prose">
                       <MarkdownContent source={message.content} />
                     </div>
                   ) : null}
 
                   {message.role === 'user' ? (
-                    <div className="chat-bubble chat-bubble-user">{message.content}</div>
+                    <div className="chat-bubble-user">{message.content}</div>
                   ) : null}
 
                   {isStreamingAssistant && !hasVisibleSegment ? (
-                    <div className="chat-bubble chat-bubble-assistant">…</div>
+                    <div className="chat-thinking-placeholder" aria-label="Working">
+                      <span className="tool-spinner" aria-hidden="true" />
+                      <span>Working…</span>
+                    </div>
                   ) : null}
                 </div>
               </MessageErrorBoundary>
@@ -990,7 +894,7 @@ export function ChatView({
       </div>
 
       {connectionStatus !== 'connected' ? (
-        <div className="chat-connection" role="status">
+        <div className="chat-notice" role="status">
           {connectionStatus === 'reconnecting'
             ? 'Reconnecting to extension background…'
             : 'Background connection lost — retrying automatically.'}
@@ -998,23 +902,8 @@ export function ChatView({
       ) : null}
 
       {compactionStatus ? (
-        <div className="chat-connection" role="status">
+        <div className="chat-notice" role="status">
           {compactionStatus}
-        </div>
-      ) : null}
-
-      {streaming ? (
-        <div className="chat-activity" role="status">
-          {(() => {
-            const last = messages[messages.length - 1]
-            const pending = last?.segments?.find(
-              (segment) => segment.type === 'tool' && segment.status === 'pending',
-            )
-            if (pending && pending.type === 'tool') {
-              return `Running ${pending.toolName}…`
-            }
-            return 'Working…'
-          })()}
         </div>
       ) : null}
 
@@ -1050,58 +939,93 @@ export function ChatView({
         </div>
       ) : null}
 
-      {sendDisabledReason ? (
-        <div className="chat-send-hint" role="status">
-          <span>{sendDisabledReason}</span>
-          {enabledModels.length === 0 && onOpenSettings ? (
-            <button type="button" className="chat-inline-link" onClick={onOpenSettings}>
-              Settings
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       <div className="chat-composer">
         <div className="chat-composer-inner">
           <textarea
+            ref={inputRef}
             className="chat-input"
-            rows={2}
+            rows={1}
             placeholder={
               enabledModels.length === 0
                 ? 'Enable a model in Settings to start…'
                 : isS2Active
                   ? 'Keep chatting or steer the background task…'
-                  : 'Message the agent…'
+                  : agentMode === 'ask'
+                    ? 'Ask about this page…'
+                    : 'Tell the agent what to do…'
             }
             value={input}
             disabled={loadingSession}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={onKeyDown}
           />
-          <div className="chat-actions">
-            {session?.model ? (
-              <span className="chat-pinned-note" title={`Pinned to ${session.model}`}>
-                Pinned
-              </span>
-            ) : null}
+          <div className="chat-composer-bar">
+            <div className="chat-composer-controls">
+              <div className="mode-pill" role="group" aria-label="Agent mode">
+                {AGENT_MODES.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={`mode-pill-btn${agentMode === item.value ? ' active' : ''}`}
+                    aria-pressed={agentMode === item.value}
+                    disabled={streaming}
+                    title={item.description}
+                    onClick={() => onSelectMode(item.value)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <ModelPicker
+                groups={enabledModels}
+                selectedModel={selectedModel}
+                selectedModelEnabled={selectedModelEnabled}
+                loading={loadingModels}
+                disabled={streaming}
+                onSelect={(modelRef) =>
+                  void switchModel(modelRef).catch((err) =>
+                    setError(err instanceof Error ? err.message : String(err)),
+                  )
+                }
+                onOpenSettings={onOpenSettings}
+              />
+            </div>
+
             {streaming ? (
-              <button type="button" className="chat-btn chat-btn-stop" onClick={stop}>
-                {isDecoupled && isS2Active ? 'Stop reply' : 'Stop'}
+              <button
+                type="button"
+                className="composer-submit composer-submit-stop"
+                aria-label={isDecoupled && isS2Active ? 'Stop reply' : 'Stop'}
+                title={
+                  isDecoupled && isS2Active
+                    ? 'Stop reply (keeps background task running)'
+                    : 'Stop generating'
+                }
+                onClick={stop}
+              >
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.5" fill="currentColor" />
+                </svg>
               </button>
             ) : (
               <button
                 type="button"
-                className="chat-btn chat-btn-send"
-                disabled={
-                  !input.trim() ||
-                  loadingSession ||
-                  loadingModels ||
-                  !selectedModel ||
-                  !selectedModelEnabled
-                }
+                className="composer-submit"
+                aria-label="Send message"
+                title="Send (Enter)"
+                disabled={!canSend}
                 onClick={send}
               >
-                Send
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M8 12.5V3.5M8 3.5L4.25 7.25M8 3.5L11.75 7.25"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
             )}
           </div>

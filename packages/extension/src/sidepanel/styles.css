@@ -1,61 +1,75 @@
-/* Typography: Fraunces (editorial display) + IBM Plex Sans (UI) + IBM Plex Mono (code/diagnostics) */
+/* Linear-inspired minimal design tokens: Inter + JetBrains Mono */
 
 :root {
-  --font-display: 'Fraunces', 'Georgia', serif;
-  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --radius-sm: 8px;
-  --radius-md: 11px;
-  --radius-lg: 14px;
+  --radius-xs: 5px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 11px;
 
-  --motion-fast: 150ms;
-  --motion-medium: 240ms;
-  --motion-slow: 420ms;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --motion-fast: 120ms;
+  --motion-medium: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+:root,
 [data-theme='light'] {
   color-scheme: light;
-  --bg: #f6f5f1;
-  --bg-elevated: #ffffff;
-  --bg-subtle: #edeae3;
+  --bg: #ffffff;
+  --bg-elevated: #f9f9fb;
+  --bg-subtle: #f2f3f5;
+  --bg-hover: #e9ebee;
   --surface: #ffffff;
-  --text: #18181b;
-  --text-secondary: #434349;
-  --muted: #6c6b72;
-  --accent: #0d7a6b;
-  --accent-soft: rgba(13, 122, 107, 0.09);
-  --ok: #15803d;
-  --warn: #b45309;
-  --err: #dc2626;
-  --danger: #dc2626;
-  --border: #dcd8cf;
-  --shadow: 0 1px 2px rgba(24, 24, 27, 0.05), 0 1px 1px rgba(24, 24, 27, 0.03);
-  --shadow-elevated: 0 6px 20px rgba(24, 24, 27, 0.08), 0 1px 4px rgba(24, 24, 27, 0.04);
-  --gradient-atmo: var(--bg);
+  --text: #121316;
+  --text-secondary: #4e525e;
+  --muted: #7c8190;
+  --accent: #5e6ad2;
+  --accent-hover: #4f5bc4;
+  --accent-soft: rgba(94, 106, 210, 0.1);
+  --ok: #2b8a3e;
+  --ok-soft: rgba(43, 138, 62, 0.1);
+  --warn: #b4690e;
+  --warn-soft: rgba(180, 105, 14, 0.1);
+  --err: #d9383e;
+  --err-soft: rgba(217, 56, 62, 0.09);
+  --danger: #d9383e;
+  --border: rgba(18, 19, 22, 0.09);
+  --border-strong: rgba(18, 19, 22, 0.17);
+  --shadow: 0 1px 2px rgba(18, 19, 22, 0.04);
+  --shadow-elevated:
+    0 12px 32px rgba(18, 19, 22, 0.12),
+    0 2px 6px rgba(18, 19, 22, 0.06);
 }
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0e1114;
-  --bg-elevated: #151a1f;
-  --bg-subtle: #1c232b;
-  --surface: #151a1f;
-  --text: #eef1f4;
-  --text-secondary: #a9b4c0;
-  --muted: #7c8997;
-  --accent: #2dd4bf;
-  --accent-soft: rgba(45, 212, 191, 0.11);
-  --ok: #4ade80;
-  --warn: #f59e0b;
-  --err: #f87171;
-  --danger: #f87171;
-  --border: #25303b;
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-elevated: 0 10px 28px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.24);
-  --gradient-atmo: var(--bg);
+  --bg: #0b0c0e;
+  --bg-elevated: #111215;
+  --bg-subtle: #181a1f;
+  --bg-hover: #1f2229;
+  --surface: #111215;
+  --text: #f2f3f5;
+  --text-secondary: #a1a6b2;
+  --muted: #6b707d;
+  --accent: #6e7bf2;
+  --accent-hover: #7e8af5;
+  --accent-soft: rgba(110, 123, 242, 0.14);
+  --ok: #46a758;
+  --ok-soft: rgba(70, 167, 88, 0.14);
+  --warn: #e5a93c;
+  --warn-soft: rgba(229, 169, 60, 0.14);
+  --err: #e5484d;
+  --err-soft: rgba(229, 72, 77, 0.14);
+  --danger: #e5484d;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated:
+    0 14px 36px rgba(0, 0, 0, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 * {
@@ -70,9 +84,11 @@ body,
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.5;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .app {
@@ -83,7 +99,7 @@ body,
   max-height: 100%;
 }
 
-/* ── Side Panel Header ── */
+/* ── Minimal Sidepanel Header ── */
 
 .header {
   position: relative;
@@ -92,49 +108,38 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
+  height: 42px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elevated);
+  background: var(--bg);
 }
 
 .header-start {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
   flex: 1;
 }
 
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
-  background: var(--accent-soft);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
 .header-start .session-switcher {
-  max-width: 200px;
+  max-width: 100%;
   flex: 0 1 auto;
 }
 
 .header-end {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
+  margin-right: 4px;
 }
 
 .status-dot-checking {
@@ -143,28 +148,32 @@ body,
 
 .status-dot-error {
   background: var(--err);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 22%, transparent);
+  box-shadow: 0 0 0 3px var(--err-soft);
 }
 
-/* Segmented control (Execution mode) */
+/* Segmented control (shared in Settings & Composer) */
 
 .segmented {
   display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  overflow: hidden;
   background: var(--bg-subtle);
 }
 
 .segmented-btn {
   appearance: none;
   border: none;
+  border-radius: 4px;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  padding: 4px 8px;
+  line-height: 1;
+  padding: 5px 10px;
   cursor: pointer;
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -176,22 +185,23 @@ body,
 }
 
 .segmented-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
-.segmented-btn + .segmented-btn {
-  border-left: 1px solid var(--border);
+[data-theme='light'] .segmented-btn.active {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(18, 19, 22, 0.08);
 }
 
-/* Header icon buttons */
+/* Header ghost icon buttons */
 
 .header-icon-btn {
   appearance: none;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
   width: 28px;
   height: 28px;
   border-radius: var(--radius-sm);
@@ -203,41 +213,24 @@ body,
   flex-shrink: 0;
   transition:
     background-color var(--motion-fast) var(--ease-out),
-    color var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+    color var(--motion-fast) var(--ease-out);
 }
 
 .header-icon-btn:hover {
   color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--bg-subtle);
 }
 
 .header-icon-btn:focus-visible,
 .segmented-btn:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-@media (max-width: 340px) {
-  .header {
-    flex-wrap: wrap;
-    padding: 8px 10px;
-  }
-
-  .header-start {
-    width: 100%;
-  }
-
-  .header-end {
-    width: 100%;
-    justify-content: space-between;
-  }
+  outline-offset: 1px;
 }
 
 /* ── Main ── */
 
 .main {
-  padding: 24px 16px;
+  padding: 20px 16px;
 }
 
 .main-fill {
@@ -256,13 +249,6 @@ body,
   -webkit-overflow-scrolling: touch;
 }
 
-.main h1 {
-  margin: 0 0 8px;
-  font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 600;
-}
-
 .lede {
   margin: 0 0 16px;
   color: var(--muted);
@@ -271,7 +257,7 @@ body,
 
 .hint {
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--muted);
 }
 

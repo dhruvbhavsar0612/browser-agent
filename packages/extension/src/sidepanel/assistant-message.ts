@@ -16,6 +16,77 @@ export type TranscriptRow = {
   parts: PartRecord[]
 }
 
+export type GroupedToolItem = {
+  id: string
+  toolCallId: string
+  toolName: string
+  args?: unknown
+  result?: unknown
+  status: 'pending' | 'done' | 'error'
+}
+
+export type RenderSegment =
+  | { kind: 'text'; id: string; content: string; status: 'streaming' | 'complete' }
+  | { kind: 'reasoning'; id: string; content: string; status: 'streaming' | 'complete' }
+  | { kind: 'tool-group'; id: string; tools: GroupedToolItem[] }
+
+/**
+ * Groups consecutive tool calls into a single collapsible tool-group while
+ * preserving chronological order relative to text and reasoning segments.
+ * Empty/whitespace-only text segments between sequential tool calls are omitted
+ * so adjacent tool runs collapse cleanly into one group.
+ */
+export function groupRenderSegments(segments: AssistantMessageSegment[]): RenderSegment[] {
+  const output: RenderSegment[] = []
+
+  for (const segment of segments) {
+    if (segment.type === 'tool') {
+      const tool: GroupedToolItem = {
+        id: segment.id,
+        toolCallId: segment.toolCallId,
+        toolName: segment.toolName,
+        args: segment.args,
+        result: segment.result,
+        status: segment.status,
+      }
+      const prev = output[output.length - 1]
+      if (prev && prev.kind === 'tool-group') {
+        prev.tools.push(tool)
+      } else {
+        output.push({
+          kind: 'tool-group',
+          id: `tool-group-${segment.id}`,
+          tools: [tool],
+        })
+      }
+      continue
+    }
+
+    if (segment.type === 'text') {
+      if (!segment.content || !segment.content.trim()) continue
+      output.push({
+        kind: 'text',
+        id: segment.id,
+        content: segment.content,
+        status: segment.status,
+      })
+      continue
+    }
+
+    if (segment.type === 'reasoning') {
+      if (!segment.content && segment.status !== 'streaming') continue
+      output.push({
+        kind: 'reasoning',
+        id: segment.id,
+        content: segment.content,
+        status: segment.status,
+      })
+    }
+  }
+
+  return output
+}
+
 function completeStreamingSegments(
   segments: AssistantMessageSegment[],
   exceptId?: string,

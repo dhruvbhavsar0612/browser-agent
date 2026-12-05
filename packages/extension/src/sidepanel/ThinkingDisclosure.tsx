@@ -12,7 +12,7 @@ export function ThinkingDisclosure({
 
   if (!content && !isLive) return null
 
-  const label = isLive ? 'Thinking…' : 'Thinking'
+  const label = isLive ? 'Thinking…' : 'Thought'
 
   return (
     <div className={`thinking-disclosure${isLive ? ' thinking-live' : ''}`}>
@@ -23,10 +23,24 @@ export function ThinkingDisclosure({
         aria-controls={panelId}
         onClick={() => setExpanded((prev) => !prev)}
       >
-        <span className="thinking-chevron" aria-hidden="true">
-          ▶
-        </span>
-        {label}
+        <svg
+          className={`thinking-chevron${expanded ? ' is-open' : ''}`}
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M4.5 2.75L7.75 6L4.5 9.25"
+            stroke="currentColor"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        {isLive ? <span className="tool-spinner" aria-hidden="true" /> : null}
+        <span>{label}</span>
       </button>
       {expanded ? (
         <div id={panelId} className="thinking-body">

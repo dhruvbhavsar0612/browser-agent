@@ -7,7 +7,7 @@ export function createManifest(
     manifest_version: 3,
     name: 'Browser Agent',
     description: 'BYOK browser AI agent — act on the web like a user',
-    version: '0.5.3',
+    version: '0.6.0',
     ...(options.extensionPublicKey ? { key: options.extensionPublicKey } : {}),
     ...(options.googleOAuthClientId
       ? {

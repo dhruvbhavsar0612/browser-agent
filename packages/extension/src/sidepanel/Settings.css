@@ -1756,3 +1756,69 @@
   opacity: 0;
   cursor: pointer;
 }
+
+/* ── Decoupled Mode & Model Roles ── */
+.settings-decoupled-card {
+  margin: 14px 0 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-decoupled-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.settings-decoupled-toggle input[type='checkbox'] {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.settings-decoupled-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.settings-decoupled-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-decoupled-copy span {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.settings-role-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.settings-role-advanced summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-role-advanced summary:hover {
+  color: var(--text);
+}
+
+.settings-role-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}

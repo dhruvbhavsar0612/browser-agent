@@ -55,6 +55,41 @@ export interface CompactionRecord {
   createdAt: number
 }
 
+export type AgentRunStatus =
+  | 'queued'
+  | 'running'
+  | 'blocked'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+export interface AgentRunRecord {
+  id: string
+  sessionId: string
+  parentRunId?: string
+  role: 'system1' | 'system2' | 'reader' | 'actor'
+  status: AgentRunStatus
+  goal: string
+  modelRef?: string
+  fencingToken?: number
+  summary?: string
+  error?: string
+  createdAt: number
+  updatedAt: number
+  completedAt?: number
+}
+
+export interface RunEventRecord {
+  id: string
+  runId: string
+  sessionId: string
+  seq: number
+  kind: string
+  payload: unknown
+  createdAt: number
+}
+
 export const SessionBackupBundleSchema = z
   .object({
     format: z.literal('browser-agent-chat-backup'),
@@ -252,10 +287,20 @@ interface BrowserAgentDB extends DBSchema {
     value: CompactionRecord
     indexes: { 'by-session': string }
   }
+  runs: {
+    key: string
+    value: AgentRunRecord
+    indexes: { 'by-session': string; 'by-parent': string }
+  }
+  runEvents: {
+    key: string
+    value: RunEventRecord
+    indexes: { 'by-run': string; 'by-session': string }
+  }
 }
 
 const DB_NAME = 'browser-agent'
-const DB_VERSION = 2
+const DB_VERSION = 3
 export const SESSION_CHANGE_CHANNEL = 'browser-agent:sessions'
 
 async function openDatabase(): Promise<IDBPDatabase<BrowserAgentDB>> {
@@ -278,6 +323,16 @@ async function openDatabase(): Promise<IDBPDatabase<BrowserAgentDB>> {
       if (oldVersion < 2) {
         const compactions = db.createObjectStore('compactions', { keyPath: 'id' })
         compactions.createIndex('by-session', 'sessionId')
+      }
+
+      if (oldVersion < 3) {
+        const runs = db.createObjectStore('runs', { keyPath: 'id' })
+        runs.createIndex('by-session', 'sessionId')
+        runs.createIndex('by-parent', 'parentRunId')
+
+        const runEvents = db.createObjectStore('runEvents', { keyPath: 'id' })
+        runEvents.createIndex('by-run', 'runId')
+        runEvents.createIndex('by-session', 'sessionId')
       }
     },
   })
@@ -303,6 +358,22 @@ export interface SessionStore {
   ): Promise<CompactionRecord>
   getLatestCompaction(sessionId: string): Promise<CompactionRecord | null>
   listCompactions(sessionId: string): Promise<CompactionRecord[]>
+  createRun(
+    input: Omit<AgentRunRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  ): Promise<AgentRunRecord>
+  updateRun(
+    id: string,
+    patch: Partial<
+      Pick<AgentRunRecord, 'status' | 'summary' | 'error' | 'fencingToken' | 'completedAt' | 'modelRef'>
+    >,
+  ): Promise<AgentRunRecord | null>
+  getRun(id: string): Promise<AgentRunRecord | null>
+  listRuns(sessionId: string): Promise<AgentRunRecord[]>
+  listChildRuns(parentRunId: string): Promise<AgentRunRecord[]>
+  appendRunEvent(
+    input: Omit<RunEventRecord, 'id' | 'createdAt' | 'seq'> & { id?: string; seq?: number },
+  ): Promise<RunEventRecord>
+  listRunEvents(runId: string): Promise<RunEventRecord[]>
   deleteSession(id: string): Promise<void>
   exportBackup(): Promise<SessionBackupBundle>
   importBackup(input: unknown): Promise<SessionBackupImportResult>
@@ -448,6 +519,78 @@ export class IndexedDbSessionStore implements SessionStore {
     return records.sort((a, b) => a.epoch - b.epoch)
   }
 
+  async createRun(
+    input: Omit<AgentRunRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  ): Promise<AgentRunRecord> {
+    const now = this.nextCreatedAt()
+    const record: AgentRunRecord = {
+      ...input,
+      id: input.id ?? crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    }
+    await (await this.db()).put('runs', record)
+    return record
+  }
+
+  async updateRun(
+    id: string,
+    patch: Partial<
+      Pick<AgentRunRecord, 'status' | 'summary' | 'error' | 'fencingToken' | 'completedAt' | 'modelRef'>
+    >,
+  ): Promise<AgentRunRecord | null> {
+    const db = await this.db()
+    const existing = await db.get('runs', id)
+    if (!existing) return null
+    const next: AgentRunRecord = {
+      ...existing,
+      ...patch,
+      updatedAt: this.nextCreatedAt(),
+    }
+    await db.put('runs', next)
+    return next
+  }
+
+  async getRun(id: string): Promise<AgentRunRecord | null> {
+    return (await (await this.db()).get('runs', id)) ?? null
+  }
+
+  async listRuns(sessionId: string): Promise<AgentRunRecord[]> {
+    const records = await (await this.db()).getAllFromIndex('runs', 'by-session', sessionId)
+    return records.sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  async listChildRuns(parentRunId: string): Promise<AgentRunRecord[]> {
+    const records = await (await this.db()).getAllFromIndex('runs', 'by-parent', parentRunId)
+    return records.sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  async appendRunEvent(
+    input: Omit<RunEventRecord, 'id' | 'createdAt' | 'seq'> & { id?: string; seq?: number },
+  ): Promise<RunEventRecord> {
+    const db = await this.db()
+    const existing =
+      input.seq === undefined ? await db.getAllFromIndex('runEvents', 'by-run', input.runId) : []
+    const nextSeq =
+      input.seq ?? existing.reduce((max, item) => Math.max(max, item.seq), -1) + 1
+    const record: RunEventRecord = {
+      id: input.id ?? crypto.randomUUID(),
+      runId: input.runId,
+      sessionId: input.sessionId,
+      seq: nextSeq,
+      kind: input.kind,
+      payload: input.payload,
+      createdAt: this.nextCreatedAt(),
+    }
+    await db.put('runEvents', record)
+    return record
+  }
+
+  async listRunEvents(runId: string): Promise<RunEventRecord[]> {
+    const records = await (await this.db()).getAllFromIndex('runEvents', 'by-run', runId)
+    return records.sort((a, b) => a.seq - b.seq)
+  }
+
   async deleteSession(id: string): Promise<void> {
     const db = await this.db()
     const messages = await db.getAllFromIndex('messages', 'by-session', id)
@@ -460,8 +603,10 @@ export class IndexedDbSessionStore implements SessionStore {
     ).flat()
     const perms = await db.getAllFromIndex('permissions', 'by-session', id)
     const compactions = await db.getAllFromIndex('compactions', 'by-session', id)
+    const runs = await db.getAllFromIndex('runs', 'by-session', id)
+    const runEvents = await db.getAllFromIndex('runEvents', 'by-session', id)
     const tx = db.transaction(
-      ['sessions', 'messages', 'parts', 'permissions', 'compactions'],
+      ['sessions', 'messages', 'parts', 'permissions', 'compactions', 'runs', 'runEvents'],
       'readwrite',
     )
     await tx.objectStore('sessions').delete(id)
@@ -476,6 +621,12 @@ export class IndexedDbSessionStore implements SessionStore {
     }
     for (const compaction of compactions) {
       await tx.objectStore('compactions').delete(compaction.id)
+    }
+    for (const run of runs) {
+      await tx.objectStore('runs').delete(run.id)
+    }
+    for (const event of runEvents) {
+      await tx.objectStore('runEvents').delete(event.id)
     }
     await tx.done
   }
@@ -572,6 +723,8 @@ export class MemorySessionStore implements SessionStore {
   private parts = new Map<string, PartRecord>()
   private permissions = new Map<string, PermissionApprovalRecord>()
   private compactions = new Map<string, CompactionRecord>()
+  private runs = new Map<string, AgentRunRecord>()
+  private runEvents = new Map<string, RunEventRecord>()
   private lastCreatedAt = 0
 
   private nextCreatedAt(): number {
@@ -700,6 +853,80 @@ export class MemorySessionStore implements SessionStore {
       .sort((a, b) => a.epoch - b.epoch)
   }
 
+  async createRun(
+    input: Omit<AgentRunRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  ): Promise<AgentRunRecord> {
+    const now = this.nextCreatedAt()
+    const record: AgentRunRecord = {
+      ...input,
+      id: input.id ?? crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.runs.set(record.id, record)
+    return record
+  }
+
+  async updateRun(
+    id: string,
+    patch: Partial<
+      Pick<AgentRunRecord, 'status' | 'summary' | 'error' | 'fencingToken' | 'completedAt' | 'modelRef'>
+    >,
+  ): Promise<AgentRunRecord | null> {
+    const existing = this.runs.get(id)
+    if (!existing) return null
+    const next: AgentRunRecord = {
+      ...existing,
+      ...patch,
+      updatedAt: this.nextCreatedAt(),
+    }
+    this.runs.set(id, next)
+    return next
+  }
+
+  async getRun(id: string): Promise<AgentRunRecord | null> {
+    return this.runs.get(id) ?? null
+  }
+
+  async listRuns(sessionId: string): Promise<AgentRunRecord[]> {
+    return [...this.runs.values()]
+      .filter((record) => record.sessionId === sessionId)
+      .sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  async listChildRuns(parentRunId: string): Promise<AgentRunRecord[]> {
+    return [...this.runs.values()]
+      .filter((record) => record.parentRunId === parentRunId)
+      .sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  async appendRunEvent(
+    input: Omit<RunEventRecord, 'id' | 'createdAt' | 'seq'> & { id?: string; seq?: number },
+  ): Promise<RunEventRecord> {
+    const nextSeq =
+      input.seq ??
+      [...this.runEvents.values()]
+        .filter((item) => item.runId === input.runId)
+        .reduce((max, item) => Math.max(max, item.seq), -1) + 1
+    const record: RunEventRecord = {
+      id: input.id ?? crypto.randomUUID(),
+      runId: input.runId,
+      sessionId: input.sessionId,
+      seq: nextSeq,
+      kind: input.kind,
+      payload: input.payload,
+      createdAt: this.nextCreatedAt(),
+    }
+    this.runEvents.set(record.id, record)
+    return record
+  }
+
+  async listRunEvents(runId: string): Promise<RunEventRecord[]> {
+    return [...this.runEvents.values()]
+      .filter((item) => item.runId === runId)
+      .sort((a, b) => a.seq - b.seq)
+  }
+
   async deleteSession(id: string): Promise<void> {
     this.sessions.delete(id)
     for (const [mid, message] of this.messages) {
@@ -714,6 +941,12 @@ export class MemorySessionStore implements SessionStore {
     }
     for (const [permissionId, permission] of this.permissions) {
       if (permission.sessionId === id) this.permissions.delete(permissionId)
+    }
+    for (const [runId, run] of this.runs) {
+      if (run.sessionId === id) this.runs.delete(runId)
+    }
+    for (const [eventId, event] of this.runEvents) {
+      if (event.sessionId === id) this.runEvents.delete(eventId)
     }
   }
 

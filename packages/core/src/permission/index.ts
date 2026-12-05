@@ -16,6 +16,7 @@ export {
   PermissionEngine,
   type PermissionAskInput,
   type PermissionAskHandler,
+  type PermissionResolvedHandler,
   type PermissionEngineOptions,
   type PermissionReply,
   type PermissionReplyInput,
@@ -24,6 +25,7 @@ export {
 
 export {
   SENSITIVE_DEFAULT_RULES,
+  buildHardRuleset,
   buildRunRuleset,
   rulesForExecutionMode,
 } from './modes.js'

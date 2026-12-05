@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from 'ai'
 import { capToolValue } from '../agent/context.js'
+import type { ToolCapability } from '../agent/lease.js'
 import { evaluate, type PermissionRuleEntry } from '../permission/index.js'
 import type { ToolContext, ToolDefinition } from './index.js'
 
@@ -62,17 +63,26 @@ export function isToolAvailable(
   def: ToolDefinition,
   ruleset: PermissionRuleEntry[],
   sessionApproved: PermissionRuleEntry[] = [],
+  hardRuleset: PermissionRuleEntry[] = [],
 ): boolean {
-  const rule = evaluate(def.permission, '*', ruleset, sessionApproved)
+  const rule = evaluate(def.permission, '*', ruleset, sessionApproved, hardRuleset)
   return rule.action !== 'deny'
+}
+
+export function filterToolsByCapability(
+  tools: ToolDefinition[],
+  allowedCapabilities: ReadonlySet<ToolCapability>,
+): ToolDefinition[] {
+  return tools.filter((def) => allowedCapabilities.has(def.capability))
 }
 
 export function filterToolsByPermission(
   tools: ToolDefinition[],
   ruleset: PermissionRuleEntry[],
   sessionApproved: PermissionRuleEntry[] = [],
+  hardRuleset: PermissionRuleEntry[] = [],
 ): ToolDefinition[] {
-  return tools.filter((def) => isToolAvailable(def, ruleset, sessionApproved))
+  return tools.filter((def) => isToolAvailable(def, ruleset, sessionApproved, hardRuleset))
 }
 
 export type ToAiSdkToolsOptions = {
@@ -93,6 +103,17 @@ export function toAiSdkTools(
       description: def.description,
       inputSchema: def.parameters,
       execute: async (args) => {
+        if (ctx.guard && ctx.actorId && ctx.actorRole) {
+          ctx.guard.assertAllowed({
+            actorId: ctx.actorId,
+            actorRole: ctx.actorRole,
+            allowedCapabilities: ctx.allowedCapabilities,
+            toolId: def.id,
+            capability: def.capability,
+            leaseScope: ctx.leaseScope,
+            leaseToken: ctx.getLeaseToken ? ctx.getLeaseToken() : ctx.leaseToken,
+          })
+        }
         const patterns = await Promise.resolve(def.permissionPatterns(args, ctx))
         await ctx.ask({
           permission: def.permission,

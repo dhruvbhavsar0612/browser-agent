@@ -1,5 +1,31 @@
 import type { ExecutionMode, PermissionConfig } from '../config/schema.js'
+import type { ToolCapability } from '../agent/lease.js'
 import { fromConfig, type PermissionRuleEntry } from './evaluate.js'
+
+/** Hard denials for non-acting actors — applied in hardRuleset so "Always" cannot bypass them. */
+const ACT_CAPABILITY_DENY_RULES: PermissionRuleEntry[] = fromConfig({
+  click: 'deny',
+  type: 'deny',
+  scroll: 'deny',
+  hover: 'deny',
+  select: 'deny',
+  navigate: 'deny',
+  tab_open: 'deny',
+  tab_close: 'deny',
+  tab_focus: 'deny',
+  screenshot: 'deny',
+})
+
+export function buildHardRuleset(input: {
+  executionMode?: ExecutionMode
+  allowedCapabilities?: ReadonlySet<ToolCapability>
+}): PermissionRuleEntry[] {
+  const rules: PermissionRuleEntry[] = [...SENSITIVE_DEFAULT_RULES]
+  if (input.executionMode === 'plan' || (input.allowedCapabilities && !input.allowedCapabilities.has('act'))) {
+    rules.push(...ACT_CAPABILITY_DENY_RULES)
+  }
+  return rules
+}
 
 /** Hard denials for high-risk page paths — always applied last so they win. */
 export const SENSITIVE_DEFAULT_RULES: PermissionRuleEntry[] = fromConfig({

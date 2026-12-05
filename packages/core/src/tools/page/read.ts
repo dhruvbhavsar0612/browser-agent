@@ -6,6 +6,7 @@ export const DEFAULT_PAGE_READ_MAX_CHARS = 50_000
 
 export const pageReadTool = defineTool({
   id: 'page_read',
+  capability: 'read',
   description:
     'Return the accessibility tree of the page as structured text with ref_ids for interactive elements.',
   parameters: z.object({

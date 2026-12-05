@@ -19,14 +19,29 @@ export type PortHandler = (message: Envelope, port: chrome.runtime.Port) => Prom
 
 const KEEPALIVE_ALARM = 'browser-agent.keepalive'
 const KEEPALIVE_PERIOD_MINUTES = 1
+const KEEPALIVE_HEARTBEAT_MS = 20_000
 
 let keepaliveRefs = 0
+let keepaliveTimer: ReturnType<typeof setInterval> | undefined
 
-/** Keep the service worker alive while an agent run (or demo stream) is active. */
+/** Keep the MV3 service worker alive (>30s idle timer) while any run is active. */
 export function startKeepalive(): void {
   keepaliveRefs += 1
   if (keepaliveRefs === 1) {
-    void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_PERIOD_MINUTES })
+    if (typeof chrome !== 'undefined' && chrome.alarms?.create) {
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_PERIOD_MINUTES })
+    }
+    if (!keepaliveTimer) {
+      keepaliveTimer = setInterval(() => {
+        if (typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo) {
+          try {
+            chrome.runtime.getPlatformInfo(() => undefined)
+          } catch {
+            // ignore in tests
+          }
+        }
+      }, KEEPALIVE_HEARTBEAT_MS)
+    }
   }
 }
 
@@ -34,7 +49,13 @@ export function stopKeepalive(): void {
   if (keepaliveRefs === 0) return
   keepaliveRefs -= 1
   if (keepaliveRefs === 0) {
-    void chrome.alarms.clear(KEEPALIVE_ALARM)
+    if (typeof chrome !== 'undefined' && chrome.alarms?.clear) {
+      void chrome.alarms.clear(KEEPALIVE_ALARM)
+    }
+    if (keepaliveTimer) {
+      clearInterval(keepaliveTimer)
+      keepaliveTimer = undefined
+    }
   }
 }
 
@@ -45,12 +66,17 @@ export function isKeepaliveActive(): boolean {
 /** Test/reset helper — not for production paths. */
 export function resetKeepaliveForTests(): void {
   keepaliveRefs = 0
+  if (keepaliveTimer) {
+    clearInterval(keepaliveTimer)
+    keepaliveTimer = undefined
+  }
 }
 
 export class MessageBus {
   private readonly handlers = new Map<string, MessageHandler>()
   private readonly portHandlers = new Map<string, PortHandler>()
   private readonly streamPorts = new Set<chrome.runtime.Port>()
+  private readonly sessionPorts = new Map<string, Set<chrome.runtime.Port>>()
   private listening = false
 
   on(type: MessageType, handler: MessageHandler): this {
@@ -63,6 +89,37 @@ export class MessageBus {
     return this
   }
 
+  subscribePort(sessionId: string, port: chrome.runtime.Port): void {
+    const set = this.sessionPorts.get(sessionId) ?? new Set()
+    set.add(port)
+    this.sessionPorts.set(sessionId, set)
+  }
+
+  unsubscribePort(sessionId: string, port: chrome.runtime.Port): void {
+    const set = this.sessionPorts.get(sessionId)
+    if (!set) return
+    set.delete(port)
+    if (set.size === 0) this.sessionPorts.delete(sessionId)
+  }
+
+  private detachPort(port: chrome.runtime.Port): void {
+    this.streamPorts.delete(port)
+    for (const [sessionId, ports] of [...this.sessionPorts.entries()]) {
+      ports.delete(port)
+      if (ports.size === 0) this.sessionPorts.delete(sessionId)
+    }
+  }
+
+  private safePost(port: chrome.runtime.Port, envelope: Envelope): boolean {
+    try {
+      port.postMessage(envelope)
+      return true
+    } catch {
+      this.detachPort(port)
+      return false
+    }
+  }
+
   async dispatch(raw: unknown, sender: chrome.runtime.MessageSender): Promise<Envelope> {
     const parsed = parseEnvelope(raw)
     const handler = this.handlers.get(parsed.type)
@@ -72,19 +129,36 @@ export class MessageBus {
     return handler(parsed, sender)
   }
 
-  /** Push a stream event to one port (or all connected stream ports). */
-  pushStreamEvent(event: StreamEvent, opts?: { port?: chrome.runtime.Port; id?: string; seq?: number }): void {
-    const envelope = createStreamEnvelope(event, { id: opts?.id, seq: opts?.seq })
-    if (opts?.port) {
-      opts.port.postMessage(envelope)
+  /** Push a stream event to subscribed session ports, a specific port, or all stream ports. */
+  pushStreamEvent(
+    event: StreamEvent,
+    opts?: { port?: chrome.runtime.Port; sessionId?: string; id?: string; seq?: number },
+  ): void {
+    const envelope = createStreamEnvelope(event, {
+      id: opts?.id,
+      seq: opts?.seq,
+      sessionId: opts?.sessionId,
+    })
+
+    if (opts?.sessionId) {
+      const subscribers = this.sessionPorts.get(opts.sessionId)
+      const targets = new Set<chrome.runtime.Port>(subscribers ?? [])
+      if (opts.port) targets.add(opts.port)
+      if (targets.size > 0) {
+        for (const port of targets) this.safePost(port, envelope)
+        return
+      }
+      // Fallback: broadcast to all connected stream ports so UI never misses unsolicited events
+      for (const port of [...this.streamPorts]) this.safePost(port, envelope)
       return
     }
-    for (const port of this.streamPorts) {
-      try {
-        port.postMessage(envelope)
-      } catch {
-        this.streamPorts.delete(port)
-      }
+
+    if (opts?.port) {
+      this.safePost(opts.port, envelope)
+      return
+    }
+    for (const port of [...this.streamPorts]) {
+      this.safePost(port, envelope)
     }
   }
 
@@ -130,7 +204,7 @@ export class MessageBus {
       if (port.name !== PORT_NAMES.STREAM) return
       this.streamPorts.add(port)
       port.onDisconnect.addListener(() => {
-        this.streamPorts.delete(port)
+        this.detachPort(port)
       })
       port.onMessage.addListener((raw) => {
         void this.handlePortMessage(raw, port)

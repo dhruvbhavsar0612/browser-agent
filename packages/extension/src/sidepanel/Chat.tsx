@@ -5,11 +5,15 @@ import {
   type AgentInfo,
   type AppConfigType,
   type ChatMessage,
+  type Envelope,
   type PermissionReply,
   type ProviderInfo,
+  type S2TaskSnapshot,
   type SessionRecord,
   type StreamEvent,
+  type SubagentSnapshot,
 } from '@browser-agent/core'
+import { ActivityDock } from './ActivityDock.js'
 import { sendRequest } from './client.js'
 import { ErrorBanner } from './ErrorBanner.js'
 import { MarkdownContent } from './markdown.js'
@@ -71,6 +75,8 @@ export function ChatView({
   const [selectedModel, setSelectedModel] = useState('')
   const [loadingModels, setLoadingModels] = useState(true)
   const [compactionStatus, setCompactionStatus] = useState<string | null>(null)
+  const [s2Task, setS2Task] = useState<S2TaskSnapshot | null>(null)
+  const [subagents, setSubagents] = useState<SubagentSnapshot[]>([])
   const [connectionStatus, setConnectionStatus] = useState<
     'connected' | 'disconnected' | 'reconnecting'
   >('connected')
@@ -78,8 +84,20 @@ export function ChatView({
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<ManagedStreamConnection | null>(null)
   const activeRequestIdRef = useRef<string | null>(null)
+  const activeMessageIdRef = useRef<string | null>(null)
+  const s2TaskRef = useRef<S2TaskSnapshot | null>(null)
   const streamingRef = useRef(false)
   const sessionIdRef = useRef(sessionId)
+
+  const isDecoupled = Boolean(config?.decoupledMode || agent === 'system1')
+  const isS2Active = Boolean(
+    s2Task &&
+      (s2Task.status === 'queued' ||
+        s2Task.status === 'planning' ||
+        s2Task.status === 'running' ||
+        s2Task.status === 'waiting_permission' ||
+        s2Task.status === 'handing_back'),
+  )
 
   const enabledModels = useMemo(() => {
     if (!config) return []
@@ -132,6 +150,10 @@ export function ChatView({
   useEffect(() => {
     sessionIdRef.current = sessionId
   }, [sessionId])
+
+  useEffect(() => {
+    s2TaskRef.current = s2Task
+  }, [s2Task])
 
   const loadModelsAndConfig = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -210,23 +232,36 @@ export function ChatView({
     }
   }, [loadModelsAndConfig])
 
-  const appendAssistantEvent = useCallback((event: StreamEvent) => {
+  const appendAssistantEvent = useCallback((event: StreamEvent, explicitMessageId?: string) => {
+    const targetId =
+      explicitMessageId ??
+      ('messageId' in event && typeof event.messageId === 'string'
+        ? event.messageId
+        : undefined)
+
     setMessages((prev) => {
       const next = [...prev]
-      const last = next[next.length - 1]
-      if (!last || last.role !== 'assistant') {
+      let targetIdx = targetId ? next.findIndex((msg) => msg.id === targetId) : -1
+      if (targetIdx < 0 && !targetId) {
+        const last = next[next.length - 1]
+        if (last?.role === 'assistant') targetIdx = next.length - 1
+      }
+
+      if (targetIdx < 0) {
         const segments = reduceAssistantSegments([], event)
         next.push({
-          id: createId(),
+          id: targetId ?? createId(),
           role: 'assistant',
           content: assistantSegmentsText(segments),
           segments,
         })
         return next
       }
-      const segments = reduceAssistantSegments(last.segments ?? [], event)
-      next[next.length - 1] = {
-        ...last,
+
+      const target = next[targetIdx]!
+      const segments = reduceAssistantSegments(target.segments ?? [], event)
+      next[targetIdx] = {
+        ...target,
         content: assistantSegmentsText(segments),
         segments,
       }
@@ -249,10 +284,133 @@ export function ChatView({
   }, [])
 
   const handleStreamEvent = useCallback(
-    (event: StreamEvent, envelopeId: string) => {
+    (event: StreamEvent, envelope: Envelope) => {
       try {
+        const envelopeId = envelope.id
+        const currentSession = sessionIdRef.current
+        const matchesSession = Boolean(
+          envelope.sessionId && currentSession && envelope.sessionId === currentSession,
+        )
         const requestId = activeRequestIdRef.current
-        if (!requestId || envelopeId !== requestId) return
+        const matchesRequest = Boolean(requestId && envelopeId === requestId)
+
+        if (event.kind === 'runtime-snapshot') {
+          if (currentSession && event.sessionId !== currentSession) return
+          const latestTask = event.tasks[0] ?? null
+          setS2Task(latestTask)
+          setSubagents(event.subagents)
+          setPermissionQueue(
+            event.pendingPermissions.map((item) => ({
+              requestId: item.requestId,
+              permission: item.permission,
+              patterns: item.patterns,
+              metadata: item.metadata,
+              taskId: item.taskId,
+              subagentId: item.subagentId,
+              actorRole: item.actorRole,
+              tabId: item.tabId,
+              tabTitle: item.tabTitle,
+              actionSummary: item.actionSummary,
+            })),
+          )
+          if (event.activeSystem1RequestId) {
+            activeRequestIdRef.current = event.activeSystem1RequestId
+            activeMessageIdRef.current = event.activeSystem1MessageId
+            setStreaming(true)
+          }
+          return
+        }
+
+        if (event.kind === 's2-task-update') {
+          if (currentSession && event.task.sessionId !== currentSession) return
+          setS2Task(event.task)
+          return
+        }
+
+        if (event.kind === 'subagent-update') {
+          if (currentSession && event.subagent.sessionId !== currentSession) return
+          setSubagents((prev) => {
+            const idx = prev.findIndex((s) => s.subagentId === event.subagent.subagentId)
+            if (idx < 0) return [...prev, event.subagent]
+            const next = [...prev]
+            next[idx] = event.subagent
+            return next
+          })
+          return
+        }
+
+        if (event.kind === 'handback') {
+          if (currentSession && event.sessionId !== currentSession) return
+          setS2Task((prev) =>
+            prev && prev.taskId === event.taskId
+              ? {
+                  ...prev,
+                  status: event.status === 'needs_input' ? 'failed' : event.status,
+                  summary: event.summary,
+                  updatedAt: Date.now(),
+                }
+              : prev,
+          )
+          return
+        }
+
+        if (event.kind === 'permission-resolved') {
+          setPermissionQueue((prev) => prev.filter((item) => item.requestId !== event.requestId))
+          return
+        }
+
+        if (event.kind === 'assistant-turn-start') {
+          if (currentSession && event.sessionId !== currentSession) return
+          activeMessageIdRef.current = event.messageId
+          activeRequestIdRef.current = event.requestId ?? envelopeId
+          setStreaming(true)
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === event.messageId)) return prev
+            if (event.source === 'system1') {
+              const last = prev[prev.length - 1]
+              if (
+                last &&
+                last.role === 'assistant' &&
+                !last.content &&
+                (last.segments?.length ?? 0) === 0
+              ) {
+                const next = [...prev]
+                next[next.length - 1] = { ...last, id: event.messageId }
+                return next
+              }
+            }
+            return [
+              ...prev,
+              { id: event.messageId, role: 'assistant', content: '', segments: [] },
+            ]
+          })
+          return
+        }
+
+        if (event.kind === 'permission-ask') {
+          if (!matchesSession && !matchesRequest) return
+          setPermissionQueue((prev) => {
+            if (prev.some((item) => item.requestId === event.requestId)) return prev
+            return [
+              ...prev,
+              {
+                requestId: event.requestId,
+                permission: event.permission,
+                patterns: event.patterns,
+                metadata: event.metadata,
+                taskId: event.taskId,
+                subagentId: event.subagentId,
+                actorRole: event.actorRole,
+                tabId: event.tabId,
+                tabTitle: event.tabTitle,
+                actionSummary: event.actionSummary,
+              },
+            ]
+          })
+          return
+        }
+
+        if (!matchesSession && !matchesRequest) return
 
         if (
           event.kind === 'segment-start' ||
@@ -268,33 +426,27 @@ export function ChatView({
           return
         }
 
-        if (event.kind === 'permission-ask') {
-          setPermissionQueue((prev) => {
-            if (prev.some((item) => item.requestId === event.requestId)) return prev
-            return [
-              ...prev,
-              {
-                requestId: event.requestId,
-                permission: event.permission,
-                patterns: event.patterns,
-                metadata: event.metadata,
-              },
-            ]
-          })
-          return
-        }
-
         if (event.kind === 'compaction') {
           setCompactionStatus(event.message)
           return
         }
+
+        const s2StillActive = Boolean(
+          s2TaskRef.current &&
+            (s2TaskRef.current.status === 'queued' ||
+              s2TaskRef.current.status === 'planning' ||
+              s2TaskRef.current.status === 'running' ||
+              s2TaskRef.current.status === 'waiting_permission' ||
+              s2TaskRef.current.status === 'handing_back'),
+        )
 
         if (event.kind === 'error') {
           appendAssistantEvent(event)
           setError(event.message)
           setStreaming(false)
           activeRequestIdRef.current = null
-          setPermissionQueue([])
+          activeMessageIdRef.current = null
+          if (!s2StillActive) setPermissionQueue([])
           return
         }
 
@@ -302,7 +454,8 @@ export function ChatView({
           appendAssistantEvent(event)
           setStreaming(false)
           activeRequestIdRef.current = null
-          setPermissionQueue([])
+          activeMessageIdRef.current = null
+          if (!s2StillActive) setPermissionQueue([])
           onSessionsRefresh()
         }
       } catch (err) {
@@ -314,7 +467,7 @@ export function ChatView({
 
   useEffect(() => {
     const connection = new ManagedStreamConnection({
-      onEvent: (event, envelope) => handleStreamEvent(event, envelope.id),
+      onEvent: (event, envelope) => handleStreamEvent(event, envelope),
       onStatus: (status) => {
         setConnectionStatus(status)
         if (status === 'disconnected' && streamingRef.current) {
@@ -330,6 +483,15 @@ export function ChatView({
           )
         }
         if (status === 'connected') {
+          if (sessionIdRef.current) {
+            try {
+              connection.postMessage(
+                createRequest('session.subscribe', { sessionId: sessionIdRef.current }),
+              )
+            } catch {
+              // ignore reconnect race
+            }
+          }
           setError((prev) =>
             applyConnectionStatusToRun(
               {
@@ -354,11 +516,31 @@ export function ChatView({
   }, [handleStreamEvent, reconcileFromSession])
 
   useEffect(() => {
+    const stream = streamRef.current
+    if (!sessionId || !stream) return
+    try {
+      stream.postMessage(createRequest('session.subscribe', { sessionId }))
+    } catch {
+      // reconnect will re-subscribe automatically
+    }
+    return () => {
+      try {
+        stream.postMessage(createRequest('session.unsubscribe', { sessionId }))
+      } catch {
+        // port may already be disposed
+      }
+    }
+  }, [sessionId])
+
+  useEffect(() => {
     let cancelled = false
 
     if (!sessionId) {
       setMessages([])
       setCompactionStatus(null)
+      setS2Task(null)
+      setSubagents([])
+      setPermissionQueue([])
       setLoadingSession(false)
       setError(null)
       return
@@ -367,6 +549,8 @@ export function ChatView({
     setLoadingSession(true)
     setError(null)
     setCompactionStatus(null)
+    setS2Task(null)
+    setSubagents([])
 
     void sendRequest('session.get', { id: sessionId })
       .then((response) => {
@@ -545,10 +729,39 @@ export function ChatView({
   const stop = useCallback(() => {
     const requestId = activeRequestIdRef.current
     if (!requestId) return
-    void sendRequest('agent.stop', { id: requestId }).catch(() => undefined)
+    if (isDecoupled && sessionIdRef.current) {
+      void sendRequest('orchestrator.stop', {
+        sessionId: sessionIdRef.current,
+        scope: 'system1',
+        requestId,
+      }).catch(() => undefined)
+    } else {
+      void sendRequest('agent.stop', { id: requestId }).catch(() => undefined)
+      if (!isS2Active) setPermissionQueue([])
+    }
     setStreaming(false)
     activeRequestIdRef.current = null
-    setPermissionQueue([])
+    activeMessageIdRef.current = null
+  }, [isDecoupled, isS2Active])
+
+  const stopS2Task = useCallback((taskId: string) => {
+    const sid = sessionIdRef.current
+    if (!sid) return
+    void sendRequest('orchestrator.stop', {
+      sessionId: sid,
+      scope: 'system2',
+      taskId,
+    }).catch(() => undefined)
+  }, [])
+
+  const stopSubagent = useCallback((subagentId: string) => {
+    const sid = sessionIdRef.current
+    if (!sid) return
+    void sendRequest('orchestrator.stop', {
+      sessionId: sid,
+      scope: 'subagent',
+      subagentId,
+    }).catch(() => undefined)
   }, [])
 
   const switchModel = useCallback(
@@ -805,6 +1018,17 @@ export function ChatView({
         </div>
       ) : null}
 
+      <ActivityDock
+        task={s2Task}
+        subagents={subagents}
+        onStopTask={stopS2Task}
+        onStopSubagent={stopSubagent}
+        onDismiss={() => {
+          setS2Task(null)
+          setSubagents([])
+        }}
+      />
+
       {permissionQueue[0] ? (
         <PermissionAskBanner
           request={permissionQueue[0]}
@@ -845,10 +1069,12 @@ export function ChatView({
             placeholder={
               enabledModels.length === 0
                 ? 'Enable a model in Settings to start…'
-                : 'Message the agent…'
+                : isS2Active
+                  ? 'Keep chatting or steer the background task…'
+                  : 'Message the agent…'
             }
             value={input}
-            disabled={streaming || loadingSession}
+            disabled={loadingSession}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={onKeyDown}
           />
@@ -860,7 +1086,7 @@ export function ChatView({
             ) : null}
             {streaming ? (
               <button type="button" className="chat-btn chat-btn-stop" onClick={stop}>
-                Stop
+                {isDecoupled && isS2Active ? 'Stop reply' : 'Stop'}
               </button>
             ) : (
               <button

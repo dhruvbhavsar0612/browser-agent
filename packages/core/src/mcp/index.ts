@@ -5,7 +5,12 @@ export type {
   RemoteMcpRegistryOptions,
 } from './registry.js'
 export { McpOAuthClientProvider } from './oauth.js'
-export { createMcpAiSdkTools, isMcpToolReadOnly, mcpAiToolName } from './ai-tools.js'
+export {
+  classifyMcpTool,
+  createMcpAiSdkTools,
+  isMcpToolReadOnly,
+  mcpAiToolName,
+} from './ai-tools.js'
 export type { McpAiToolMetadata, McpAiToolsResult } from './ai-tools.js'
 export {
   connectorManifestToConfig,

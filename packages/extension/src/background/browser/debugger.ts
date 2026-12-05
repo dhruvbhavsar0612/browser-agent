@@ -7,6 +7,8 @@ const CDP_VERSION = '1.3'
 const DEFAULT_TIMEOUT_MS = 30_000
 
 const attachedTabs = new Set<number>()
+const attachingTabs = new Map<number, Promise<void>>()
+const tabOwners = new Map<number, Set<string>>()
 
 export function isDebuggerAttached(tabId: number): boolean {
   return attachedTabs.has(tabId)
@@ -18,15 +20,30 @@ export function getAttachedTabIds(): number[] {
 
 function cleanupTabState(tabId: number): void {
   attachedTabs.delete(tabId)
+  attachingTabs.delete(tabId)
+  tabOwners.delete(tabId)
 }
 
-export async function attach(tabId: number): Promise<void> {
+export async function attach(tabId: number, runId?: string): Promise<void> {
+  if (runId) {
+    const owners = tabOwners.get(tabId) ?? new Set()
+    owners.add(runId)
+    tabOwners.set(tabId, owners)
+  }
   if (attachedTabs.has(tabId)) return
 
-  await new Promise<void>((resolve, reject) => {
+  const inFlight = attachingTabs.get(tabId)
+  if (inFlight) {
+    await inFlight
+    return
+  }
+
+  const promise = new Promise<void>((resolve, reject) => {
     chrome.debugger.attach({ tabId }, CDP_VERSION, () => {
+      attachingTabs.delete(tabId)
       const err = chrome.runtime.lastError
       if (err && !err.message?.includes('already attached')) {
+        if (runId) tabOwners.get(tabId)?.delete(runId)
         reject(new Error(err.message ?? 'debugger.attach failed'))
         return
       }
@@ -34,6 +51,8 @@ export async function attach(tabId: number): Promise<void> {
       resolve()
     })
   })
+  attachingTabs.set(tabId, promise)
+  await promise
 }
 
 export async function detach(tabId: number): Promise<void> {
@@ -45,6 +64,20 @@ export async function detach(tabId: number): Promise<void> {
       resolve()
     })
   })
+}
+
+/** Detach only tabs exclusively owned by `runId`; leaves tabs still used by other runs attached. */
+export async function detachForRun(runId: string): Promise<void> {
+  const toDetach: number[] = []
+  for (const [tabId, owners] of [...tabOwners.entries()]) {
+    if (!owners.has(runId)) continue
+    owners.delete(runId)
+    if (owners.size === 0) {
+      tabOwners.delete(tabId)
+      toDetach.push(tabId)
+    }
+  }
+  await Promise.all(toDetach.map((tabId) => detach(tabId)))
 }
 
 export async function detachAll(): Promise<void> {

@@ -6,6 +6,12 @@ export type PermissionAskRequest = {
   permission: string
   patterns: string[]
   metadata?: unknown
+  taskId?: string
+  subagentId?: string
+  actorRole?: string
+  tabId?: number
+  tabTitle?: string
+  actionSummary?: string
 }
 
 export type PermissionAskProps = {
@@ -32,6 +38,15 @@ export function PermissionAskBanner({ request, busy, onReply }: PermissionAskPro
   const isDoom = request.permission === 'doom_loop'
   const meta = summarizeMetadata(request.metadata)
   const patterns = request.patterns.filter(Boolean)
+  const isBackgroundActor = request.actorRole === 'actor' || request.actorRole === 'system2'
+  const sourceLabel =
+    request.actorRole === 'actor'
+      ? 'Actor'
+      : request.actorRole === 'system2'
+        ? 'Orchestrator'
+        : request.actorRole === 'reader'
+          ? 'Reader'
+          : null
 
   return (
     <div
@@ -41,14 +56,25 @@ export function PermissionAskBanner({ request, busy, onReply }: PermissionAskPro
       aria-describedby="permission-ask-body"
     >
       <div className="permission-ask-copy">
+        {sourceLabel ? (
+          <div className="permission-ask-source">
+            <span className="permission-ask-source-role">{sourceLabel}</span>
+            {request.tabTitle ? (
+              <span className="permission-ask-source-tab">· {request.tabTitle}</span>
+            ) : null}
+          </div>
+        ) : null}
         <h3 id="permission-ask-title">
           {isDoom ? 'Agent appears stuck' : `Allow “${request.permission}”?`}
         </h3>
         <p id="permission-ask-body">
           {isDoom
             ? 'The same tool call repeated several times. Continue once, always allow this session, or stop.'
-            : 'The agent needs permission before continuing.'}
+            : request.actionSummary || 'The agent needs permission before continuing.'}
         </p>
+        {isBackgroundActor ? (
+          <p className="permission-ask-hint">Chat stays open below while waiting for approval.</p>
+        ) : null}
         {patterns.length > 0 ? (
           <ul className="permission-ask-patterns">
             {patterns.map((pattern) => (

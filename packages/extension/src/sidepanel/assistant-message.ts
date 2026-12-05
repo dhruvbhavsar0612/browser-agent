@@ -183,7 +183,13 @@ export function reduceAssistantSegments(
       return completeStreamingSegments(segments)
 
     case 'permission-ask':
+    case 'permission-resolved':
     case 'compaction':
+    case 'assistant-turn-start':
+    case 's2-task-update':
+    case 'subagent-update':
+    case 'handback':
+    case 'runtime-snapshot':
       return segments
   }
 }

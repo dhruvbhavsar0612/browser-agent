@@ -58,7 +58,11 @@ export const MessageType = z.enum([
   'mcp.github.oauth.cancel',
   'agent.prompt',
   'agent.stop',
+  'orchestrator.stop',
+  'session.subscribe',
+  'session.unsubscribe',
   'permission.reply',
+  'permission.list',
   'stream.event',
   /** Triggers a short fake stream over the stream port (infra demo only) */
   'stream.demo',
@@ -72,6 +76,8 @@ export const Envelope = z.object({
   payload: z.unknown().optional(),
   /** Monotonic sequence for ordered stream.event delivery */
   seq: z.number().int().nonnegative().optional(),
+  /** Optional session routing id for multiplexed background streams */
+  sessionId: z.string().optional(),
 })
 export type Envelope = z.infer<typeof Envelope>
 
@@ -103,33 +109,114 @@ export type AssistantToolSegment = {
 export type AssistantMessageSegment =
   AssistantTextSegment | AssistantReasoningSegment | AssistantToolSegment
 
+export const S2TaskSnapshot = z.object({
+  taskId: z.string(),
+  sessionId: z.string(),
+  status: z.enum([
+    'queued',
+    'planning',
+    'running',
+    'waiting_permission',
+    'handing_back',
+    'completed',
+    'failed',
+    'cancelled',
+    'interrupted',
+  ]),
+  title: z.string(),
+  summary: z.string().optional(),
+  model: z.string().optional(),
+  startedAt: z.number(),
+  updatedAt: z.number(),
+})
+export type S2TaskSnapshot = z.infer<typeof S2TaskSnapshot>
+
+export const SubagentSnapshot = z.object({
+  subagentId: z.string(),
+  taskId: z.string(),
+  sessionId: z.string(),
+  role: z.enum(['reader', 'actor']),
+  status: z.enum(['starting', 'running', 'waiting_permission', 'done', 'error', 'cancelled']),
+  label: z.string(),
+  tabId: z.number().int().optional(),
+  tabTitle: z.string().optional(),
+  tabUrl: z.string().optional(),
+  activeTool: z
+    .object({
+      toolCallId: z.string(),
+      toolName: z.string(),
+      args: z.unknown().optional(),
+    })
+    .optional(),
+  toolCount: z.number().int().nonnegative().optional(),
+  resultSummary: z.string().optional(),
+  error: z.string().optional(),
+  updatedAt: z.number(),
+})
+export type SubagentSnapshot = z.infer<typeof SubagentSnapshot>
+
+export const PermissionAskEvent = z.object({
+  kind: z.literal('permission-ask'),
+  requestId: z.string(),
+  permission: z.string(),
+  patterns: z.array(z.string()),
+  metadata: z.unknown().optional(),
+  sessionId: z.string().optional(),
+  taskId: z.string().optional(),
+  subagentId: z.string().optional(),
+  actorRole: z.string().optional(),
+  tabId: z.number().int().optional(),
+  tabTitle: z.string().optional(),
+  actionSummary: z.string().optional(),
+})
+export type PermissionAskEvent = z.infer<typeof PermissionAskEvent>
+
 export const StreamEvent = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('assistant-turn-start'),
+    sessionId: z.string(),
+    messageId: z.string(),
+    requestId: z.string().optional(),
+    source: z.enum(['system1', 'system1-handback']),
+    taskId: z.string().optional(),
+    triggeredBy: z.enum(['user', 'system2-completion', 'system2-error', 'system2-question']),
+  }),
   z.object({
     kind: z.literal('segment-start'),
     segmentId: z.string().min(1),
     segmentType: z.enum(['text', 'reasoning']),
+    messageId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('segment-end'),
     segmentId: z.string().min(1),
     segmentType: z.enum(['text', 'reasoning']),
+    messageId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('step-start'),
     stepId: z.string().min(1),
+    messageId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('step-end'),
     stepId: z.string().min(1),
     finishReason: z.string().optional(),
+    messageId: z.string().optional(),
   }),
   // segmentId remains optional so in-flight events from an older background
   // worker can still be consumed after an extension update.
-  z.object({ kind: z.literal('text-delta'), text: z.string(), segmentId: z.string().optional() }),
+  z.object({
+    kind: z.literal('text-delta'),
+    text: z.string(),
+    segmentId: z.string().optional(),
+    messageId: z.string().optional(),
+  }),
   z.object({
     kind: z.literal('reasoning-delta'),
     text: z.string(),
     segmentId: z.string().optional(),
+    messageId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('tool-call'),
@@ -137,6 +224,7 @@ export const StreamEvent = z.discriminatedUnion('kind', [
     toolName: z.string(),
     args: z.unknown(),
     segmentId: z.string().optional(),
+    messageId: z.string().optional(),
   }),
   z.object({
     kind: z.literal('tool-result'),
@@ -144,13 +232,40 @@ export const StreamEvent = z.discriminatedUnion('kind', [
     result: z.unknown(),
     segmentId: z.string().optional(),
     isError: z.boolean().optional(),
+    messageId: z.string().optional(),
+  }),
+  PermissionAskEvent,
+  z.object({
+    kind: z.literal('permission-resolved'),
+    requestId: z.string(),
+    sessionId: z.string().optional(),
+    resolution: z.enum(['once', 'always', 'reject', 'cancelled']),
   }),
   z.object({
-    kind: z.literal('permission-ask'),
-    requestId: z.string(),
-    permission: z.string(),
-    patterns: z.array(z.string()),
-    metadata: z.unknown().optional(),
+    kind: z.literal('s2-task-update'),
+    task: S2TaskSnapshot,
+  }),
+  z.object({
+    kind: z.literal('subagent-update'),
+    subagent: SubagentSnapshot,
+  }),
+  z.object({
+    kind: z.literal('handback'),
+    sessionId: z.string(),
+    taskId: z.string(),
+    status: z.enum(['completed', 'failed', 'cancelled', 'needs_input']),
+    summary: z.string(),
+    durationMs: z.number().int().nonnegative().optional(),
+    messageId: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal('runtime-snapshot'),
+    sessionId: z.string(),
+    activeSystem1RequestId: z.string().nullable(),
+    activeSystem1MessageId: z.string().nullable(),
+    tasks: z.array(S2TaskSnapshot),
+    subagents: z.array(SubagentSnapshot),
+    pendingPermissions: z.array(PermissionAskEvent),
   }),
   z.object({
     kind: z.literal('compaction'),
@@ -158,8 +273,8 @@ export const StreamEvent = z.discriminatedUnion('kind', [
     message: z.string(),
     epoch: z.number().int().positive().optional(),
   }),
-  z.object({ kind: z.literal('error'), message: z.string() }),
-  z.object({ kind: z.literal('done') }),
+  z.object({ kind: z.literal('error'), message: z.string(), messageId: z.string().optional() }),
+  z.object({ kind: z.literal('done'), messageId: z.string().optional() }),
 ])
 export type StreamEvent = z.infer<typeof StreamEvent>
 
@@ -187,11 +302,14 @@ export function createErrorResponse(request: Pick<Envelope, 'id'>, message: stri
 
 export function createStreamEnvelope(
   event: StreamEvent,
-  opts?: { id?: string; seq?: number },
+  opts?: { id?: string; seq?: number; sessionId?: string },
 ): Envelope {
   const envelope = createEnvelope('stream.event', event, opts?.id)
   if (opts?.seq !== undefined) {
     envelope.seq = opts.seq
+  }
+  if (opts?.sessionId) {
+    envelope.sessionId = opts.sessionId
   }
   return envelope
 }

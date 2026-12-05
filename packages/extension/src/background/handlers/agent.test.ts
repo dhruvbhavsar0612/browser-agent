@@ -343,4 +343,74 @@ describe('agent handlers', () => {
     expect(getModel).not.toHaveBeenCalled()
     expect((await sessions.getSession(session.id))?.model).toBe('openai/gpt-disabled')
   })
+
+  it('in decoupled mode equips System-1 with read-only + control tools (never act tools) and emits runtime snapshots', async () => {
+    const storage = createMemoryStorage()
+    const config = new ConfigService(storage)
+    await config.set({
+      decoupledMode: true,
+      model: 'openai/gpt-4.1',
+      provider: {
+        openai: {
+          enabled: true,
+          models: { 'gpt-4.1': { enabled: true } },
+        },
+      },
+    })
+    const vault = new CredentialVault(storage)
+    await vault.set('openai', 'sk-test')
+    const sessions = new MemorySessionStore()
+    const session = await sessions.createSession({ agent: 'system1' })
+
+    const bus = createMessageBus()
+    registerAgentHandlers(bus, { config, vault, sessions })
+
+    const events: StreamEvent[] = []
+    const port = {
+      postMessage: vi.fn((envelope: { type?: string; payload?: unknown }) => {
+        if (envelope.type === 'stream.event') {
+          events.push(parseStreamEvent(envelope.payload))
+        }
+      }),
+    } as unknown as chrome.runtime.Port
+
+    const subscribeHandler = (
+      bus as unknown as { portHandlers: Map<string, Function> }
+    ).portHandlers.get('session.subscribe')
+    await subscribeHandler!(createRequest('session.subscribe', { sessionId: session.id }), port)
+    expect(events.some((e) => e.kind === 'runtime-snapshot' && e.sessionId === session.id)).toBe(
+      true,
+    )
+
+    events.length = 0
+    const promptHandler = (
+      bus as unknown as { portHandlers: Map<string, Function> }
+    ).portHandlers.get('agent.prompt')
+    await promptHandler!(
+      createRequest('agent.prompt', {
+        sessionId: session.id,
+        messages: [{ role: 'user', content: 'Check the open tabs and fill the form' }],
+      }),
+      port,
+    )
+
+    expect(events[0]).toMatchObject({
+      kind: 'assistant-turn-start',
+      sessionId: session.id,
+      source: 'system1',
+      triggeredBy: 'user',
+    })
+    const passedTools = Object.keys(vi.mocked(runAgentLoop).mock.calls.at(-1)?.[0].tools ?? {})
+    expect(passedTools).toContain('task_dispatch')
+    expect(passedTools).toContain('task_status')
+    expect(passedTools).toContain('task_steer')
+    expect(passedTools).toContain('task_cancel')
+    expect(passedTools).toContain('page_read')
+    expect(passedTools).toContain('tabs_list')
+    // Deterministically excludes webpage mutation tools from System-1
+    expect(passedTools).not.toContain('act_click')
+    expect(passedTools).not.toContain('act_type')
+    expect(passedTools).not.toContain('navigate')
+    expect(passedTools).not.toContain('page_screenshot')
+  })
 })

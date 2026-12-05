@@ -1,5 +1,6 @@
 import { streamText, type ModelMessage } from 'ai'
 import type { AppConfig } from '../config/schema.js'
+import type { ActorRole } from './lease.js'
 import { getModel, type GetModelOptions } from '../provider/factory.js'
 
 export type ChatRole = 'user' | 'assistant'
@@ -46,6 +47,72 @@ export function resolveModelRef(
     return parseModelRef(config.model)
   }
   return undefined
+}
+
+/**
+ * Role-aware model routing for the decoupled System-1 / System-2 / subagent architecture.
+ * Prevents a fast System-1 session pin from overriding the System-2 orchestrator model.
+ */
+export function resolveRoleModelRef(
+  config: AppConfig,
+  role: ActorRole,
+  opts?: { agentName?: string; sessionModel?: string },
+): ModelRef | undefined {
+  const agentModel = opts?.agentName ? config.agent[opts.agentName]?.model : undefined
+  const fromAgent = agentModel
+    ? { providerID: agentModel.providerID, modelID: agentModel.modelID }
+    : undefined
+
+  const first = (...candidates: Array<string | ModelRef | undefined>): ModelRef | undefined => {
+    for (const candidate of candidates) {
+      if (!candidate) continue
+      if (typeof candidate === 'string') {
+        const trimmed = candidate.trim()
+        if (trimmed) return parseModelRef(trimmed)
+      } else {
+        return candidate
+      }
+    }
+    return undefined
+  }
+
+  switch (role) {
+    case 'system1':
+      return first(
+        opts?.sessionModel,
+        config.routing?.system1Model,
+        config.agent.system1?.model,
+        fromAgent,
+        config.model,
+      )
+    case 'system2':
+      return first(
+        config.routing?.system2Model,
+        config.agent.system2?.model,
+        fromAgent,
+        opts?.sessionModel,
+        config.model,
+      )
+    case 'reader':
+      return first(
+        config.routing?.researchModel,
+        config.agent.reader?.model,
+        fromAgent,
+        config.small_model,
+        config.routing?.system2Model,
+        opts?.sessionModel,
+        config.model,
+      )
+    case 'actor':
+      return first(
+        config.routing?.actorModel,
+        config.agent.actor?.model,
+        fromAgent,
+        config.routing?.system2Model,
+        opts?.sessionModel,
+        config.model,
+      )
+  }
 }
 
 export function toModelMessages(messages: ChatMessage[]): ModelMessage[] {

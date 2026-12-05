@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ActorRole, CapabilityGuard, ToolCapability } from '../agent/lease.js'
 import { navigateTool } from './navigate.js'
 import { clickTool } from './act/click.js'
 import { hoverTool } from './act/hover.js'
@@ -21,6 +22,14 @@ export interface ToolContext {
   boundTabId?: number
   browser?: import('./browser.js').BrowserBridge
   signal?: AbortSignal
+  /** Actor identity & lease fields enforced synchronously before every tool execution. */
+  actorId?: string
+  actorRole?: ActorRole
+  allowedCapabilities?: ReadonlySet<ToolCapability>
+  leaseScope?: string
+  leaseToken?: number
+  getLeaseToken?: () => number | undefined
+  guard?: CapabilityGuard
   ask: (input: {
     permission: string
     patterns: string[]
@@ -32,6 +41,8 @@ export interface ToolDefinition {
   id: string
   description: string
   parameters: z.ZodTypeAny
+  /** Fail-closed capability classification; defaults to 'act' unless explicitly marked 'read' or 'control'. */
+  capability: ToolCapability
   permission: string
   permissionPatterns: (args: unknown, ctx?: ToolContext) => string[] | Promise<string[]>
   execute: (args: unknown, ctx: ToolContext) => Promise<unknown>
@@ -41,6 +52,7 @@ export function defineTool<T extends z.ZodTypeAny>(tool: {
   id: string
   description: string
   parameters: T
+  capability?: ToolCapability
   permission: string
   permissionPatterns: (args: z.infer<T>, ctx?: ToolContext) => string[] | Promise<string[]>
   execute: (args: z.infer<T>, ctx: ToolContext) => Promise<unknown>
@@ -49,6 +61,7 @@ export function defineTool<T extends z.ZodTypeAny>(tool: {
     id: tool.id,
     description: tool.description,
     parameters: tool.parameters,
+    capability: tool.capability ?? 'act',
     permission: tool.permission,
     permissionPatterns: (args, ctx) => tool.permissionPatterns(args as z.infer<T>, ctx),
     execute: (args, ctx) => tool.execute(args as z.infer<T>, ctx),
@@ -91,9 +104,11 @@ export { tabsFocusTool } from './tabs/focus.js'
 export { tabsListTool } from './tabs/list.js'
 export { tabsOpenTool } from './tabs/open.js'
 export {
+  filterToolsByCapability,
   filterToolsByPermission,
   isToolAvailable,
   toAiSdkTools,
+  type ToAiSdkToolsOptions,
 } from './ai-sdk.js'
 export {
   requireBrowser,

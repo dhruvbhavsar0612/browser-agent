@@ -5,6 +5,7 @@ import { truncateTabsList } from './truncate.js'
 
 export const tabsListTool = defineTool({
   id: 'tabs_list',
+  capability: 'read',
   description: 'List all open browser tabs with id, title, url, and active state.',
   parameters: z.object({}),
   permission: 'tabs',

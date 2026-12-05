@@ -22,6 +22,10 @@ function messageText(content: ModelMessage['content']): string {
 export type AgentLoopSession = {
   store: SessionStore
   sessionId: string
+  /** Skip persisting the last user message (e.g. automated System-1 handback turns). */
+  skipPersistUserMessage?: boolean
+  /** Pre-allocated assistant message ID so UI stream events match persisted transcript records. */
+  assistantMessageId?: string
 }
 
 export type AgentLoopOptions = {
@@ -51,6 +55,9 @@ export type AgentLoopOptions = {
 export type AgentLoopResult = {
   finishReason?: string
   stopped: boolean
+  text?: string
+  error?: unknown
+  assistantMessageId?: string
 }
 
 const CONTEXT_OVERFLOW_PATTERN =
@@ -85,27 +92,30 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   let assistantMessageId: string | undefined
 
   if (options.session) {
-    const lastUserIndex = options.messages
-      .map((message, index) => (message.role === 'user' ? index : -1))
-      .filter((index) => index >= 0)
-      .at(-1)
+    if (!options.session.skipPersistUserMessage) {
+      const lastUserIndex = options.messages
+        .map((message, index) => (message.role === 'user' ? index : -1))
+        .filter((index) => index >= 0)
+        .at(-1)
 
-    if (lastUserIndex !== undefined) {
-      const text = messageText(options.messages[lastUserIndex]!.content)
-      if (text) {
-        const userRecord = await options.session.store.appendMessage({
-          sessionId: options.session.sessionId,
-          role: 'user',
-        })
-        await options.session.store.appendPart({
-          messageId: userRecord.id,
-          type: 'text',
-          content: text,
-        })
+      if (lastUserIndex !== undefined) {
+        const text = messageText(options.messages[lastUserIndex]!.content)
+        if (text) {
+          const userRecord = await options.session.store.appendMessage({
+            sessionId: options.session.sessionId,
+            role: 'user',
+          })
+          await options.session.store.appendPart({
+            messageId: userRecord.id,
+            type: 'text',
+            content: text,
+          })
+        }
       }
     }
 
     const assistantRecord = await options.session.store.appendMessage({
+      id: options.session.assistantMessageId,
       sessionId: options.session.sessionId,
       role: 'assistant',
     })
@@ -129,14 +139,17 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         }
       : undefined
 
+  let accumulatedText = ''
   const execute = async (
     messages: ModelMessage[],
     system: string | undefined,
     canRetry: boolean,
   ): Promise<Awaited<ReturnType<typeof processFullStream>>> => {
     let emittedStreamEvent = false
+    accumulatedText = ''
     const onEvent = (event: StreamEvent) => {
       if (event.kind !== 'error') emittedStreamEvent = true
+      if (event.kind === 'text-delta') accumulatedText += event.text
       options.onEvent(event)
     }
 
@@ -197,5 +210,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     options.onEvent({ kind: 'done' })
   }
 
-  return streamResult
+  return {
+    ...streamResult,
+    text: accumulatedText.trim() || undefined,
+    assistantMessageId,
+  }
 }

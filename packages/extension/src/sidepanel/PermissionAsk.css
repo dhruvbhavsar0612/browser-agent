@@ -35,6 +35,32 @@
   letter-spacing: -0.01em;
 }
 
+.permission-ask-source {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.permission-ask-source-role {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.permission-ask-source-tab {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.permission-ask-hint {
+  margin-top: 4px !important;
+  font-size: 11px !important;
+  color: var(--muted) !important;
+}
+
 .permission-ask-copy p {
   margin: 0;
   font-size: 12px;

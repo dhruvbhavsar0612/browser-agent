@@ -7,6 +7,8 @@ export interface AgentInfo {
   name: string
   description?: string
   mode: 'primary' | 'subagent' | 'all'
+  role?: 'system1' | 'system2' | 'reader' | 'actor' | 'utility'
+  capabilities?: Array<'read' | 'act' | 'control'>
   permission: PermissionRuleEntry[]
   prompt?: string
   steps?: number
@@ -37,6 +39,8 @@ function toAgentInfo(name: string, cfg: AgentConfig): AgentInfo {
     name,
     description: cfg.description,
     mode: cfg.mode ?? 'primary',
+    role: cfg.role,
+    capabilities: cfg.capabilities,
     permission: fromConfig(cfg.permission ?? { '*': 'ask' }),
     prompt: cfg.prompt,
     steps: cfg.steps,
@@ -62,8 +66,36 @@ export function getAgent(name: string, config?: AppConfig): AgentInfo | undefine
   return listAgents(config).find((agent) => agent.name === name)
 }
 
-export { parseModelRef, resolveModelRef, streamChatText, toModelMessages } from './chat.js'
+export {
+  parseModelRef,
+  resolveModelRef,
+  resolveRoleModelRef,
+  streamChatText,
+  toModelMessages,
+} from './chat.js'
 export type { ChatMessage, ChatRole, ModelRef, StreamChatOptions } from './chat.js'
+export {
+  ActLeaseConflictError,
+  ActLeaseManager,
+  ActLeaseRequiredError,
+  CapabilityDeniedError,
+  CapabilityGuard,
+  ROLE_CAPABILITIES,
+  capabilitiesForRole,
+} from './lease.js'
+export type {
+  ActLease,
+  ActorRole,
+  CapabilityAssertionInput,
+  ToolCapability,
+} from './lease.js'
+export { AgentJobManager } from './jobs.js'
+export type {
+  AgentJobManagerOptions,
+  RoleExecutionEnvironment,
+  RoleExecutionInput,
+  TaskOutcome,
+} from './jobs.js'
 export {
   processFullStream,
   truncateToolResultDefault,

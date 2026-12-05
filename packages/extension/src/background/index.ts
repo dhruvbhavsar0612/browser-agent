@@ -39,6 +39,7 @@ chrome.runtime.onInstalled.addListener(() => {
 void installOpenCodeUserAgentRule()
 
 chrome.runtime.onSuspend.addListener(() => {
+  void agentRuntime.onSuspend()
   void mcp.closeAll()
 })
 
@@ -118,9 +119,11 @@ bus
 
 registerSettingsHandlers(bus, { vault, models, config })
 registerMcpHandlers(bus, { config, vault, registry: mcp, marketplace: mcpMarketplace })
-registerAgentHandlers(bus, { config, vault, sessions, models, mcp })
+const agentRuntime = registerAgentHandlers(bus, { config, vault, sessions, models, mcp })
 registerDriveBackupHandlers(bus, sessions)
 registerOAuthHandlers(bus, { vault })
+
+void agentRuntime.reconcileAfterRestart()
 
 bus.listen()
 

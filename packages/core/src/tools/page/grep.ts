@@ -76,6 +76,7 @@ export function grepPageContent(
 
 export const pageGrepTool = defineTool({
   id: 'page_grep',
+  capability: 'read',
   description:
     'Search the page accessibility tree for a regex pattern. Returns matching lines with surrounding context and ref_ids when present.',
   parameters: z.object({

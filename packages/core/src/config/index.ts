@@ -9,6 +9,7 @@ export {
   McpAuthConfig,
   MarketplaceSkillConfig,
   CompactionConfig,
+  ModelRoutingConfig,
   ReasoningEffort,
   DEFAULT_CONFIG,
   parseConfig,
@@ -32,6 +33,8 @@ export type {
   McpAuthConfig as McpAuthConfigType,
   MarketplaceSkillConfig as MarketplaceSkillConfigType,
   CompactionConfig as CompactionConfigType,
+  ModelRoutingConfig as ModelRoutingConfigType,
+  ModelRoutingConfigPatch,
   ExecutionMode,
   ReasoningEffort as ReasoningEffortType,
 } from './schema.js'

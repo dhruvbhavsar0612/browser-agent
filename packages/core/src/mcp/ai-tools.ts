@@ -1,5 +1,6 @@
 import { jsonSchema, tool, type ToolSet } from 'ai'
-import type { AppConfig, McpServerConfig, PermissionConfig } from '../config/schema.js'
+import type { ActorRole, CapabilityGuard, ToolCapability } from '../agent/lease.js'
+import type { AppConfig, McpServerConfig, McpToolConfig, PermissionConfig } from '../config/schema.js'
 import { fromConfig, type PermissionEngine, type PermissionRuleEntry } from '../permission/index.js'
 import type { RemoteMcpRegistry } from './registry.js'
 import type { McpDiscoveredTool, McpToolAnnotations } from './types.js'
@@ -55,6 +56,15 @@ export function isMcpToolReadOnly(annotations: McpToolAnnotations | undefined): 
   )
 }
 
+/** Fail-closed classification for remote MCP tools. */
+export function classifyMcpTool(
+  annotations: McpToolAnnotations | undefined,
+  toolConfig?: McpToolConfig,
+): 'read' | 'act' {
+  if (toolConfig?.forceAct === true) return 'act'
+  return isMcpToolReadOnly(annotations) ? 'read' : 'act'
+}
+
 function explicitUserRules(
   mode: AppConfig['executionMode'],
   permission: PermissionConfig,
@@ -95,10 +105,19 @@ export async function createMcpAiSdkTools(input: {
   appConfig: AppConfig
   permission: PermissionEngine
   ruleset: PermissionRuleEntry[]
+  hardRuleset?: PermissionRuleEntry[]
   sessionId: string
   signal?: AbortSignal
   maxResultChars?: number
   occupiedNames?: Iterable<string>
+  /** Deterministic capability filter & guard for decoupled roles / subagents. */
+  allowedCapabilities?: ReadonlySet<ToolCapability>
+  actorId?: string
+  actorRole?: ActorRole
+  leaseScope?: string
+  leaseToken?: number
+  getLeaseToken?: () => number | undefined
+  guard?: CapabilityGuard
 }): Promise<McpAiToolsResult> {
   const tools: ToolSet = {}
   const metadata: Record<string, McpAiToolMetadata> = {}
@@ -119,8 +138,13 @@ export async function createMcpAiSdkTools(input: {
     }
 
     for (const remoteTool of discovered) {
-      if (server.tools[remoteTool.name]?.enabled === false) continue
-      if (input.appConfig.executionMode === 'plan' && !isMcpToolReadOnly(remoteTool.annotations)) {
+      const toolConfig = server.tools[remoteTool.name]
+      if (toolConfig?.enabled === false) continue
+      const capability = classifyMcpTool(remoteTool.annotations, toolConfig)
+      if (input.appConfig.executionMode === 'plan' && capability !== 'read') {
+        continue
+      }
+      if (input.allowedCapabilities && !input.allowedCapabilities.has(capability)) {
         continue
       }
       const aiName = mcpAiToolName(serverId, remoteTool.name, occupied)
@@ -144,19 +168,32 @@ export async function createMcpAiSdkTools(input: {
           const latestServer: McpServerConfig | undefined = (await input.registry.getConfig()).mcp[
             serverId
           ]
-          if (!latestServer?.enabled || latestServer.tools[remoteTool.name]?.enabled === false) {
+          const latestToolCfg = latestServer?.tools[remoteTool.name]
+          if (!latestServer?.enabled || latestToolCfg?.enabled === false) {
             throw new Error(`MCP tool "${serverId}/${remoteTool.name}" was disabled`)
           }
-          if (
-            input.appConfig.executionMode === 'plan' &&
-            !isMcpToolReadOnly(remoteTool.annotations)
-          ) {
+          const latestCapability = classifyMcpTool(remoteTool.annotations, latestToolCfg)
+          if (input.guard && input.actorId && input.actorRole) {
+            input.guard.assertAllowed({
+              actorId: input.actorId,
+              actorRole: input.actorRole,
+              allowedCapabilities: input.allowedCapabilities,
+              toolId: aiName,
+              capability: latestCapability,
+              leaseScope: input.leaseScope,
+              leaseToken: input.getLeaseToken ? input.getLeaseToken() : input.leaseToken,
+            })
+          }
+          if (input.appConfig.executionMode === 'plan' && latestCapability !== 'read') {
             throw new Error('Plan mode blocks MCP tools that are not explicitly read-only')
           }
           await input.permission.ask({
             sessionID: input.sessionId,
             permission: permissionName,
             patterns: [server.url],
+            signal: input.signal,
+            runId: input.actorId,
+            actorRole: input.actorRole,
             metadata: {
               kind: 'mcp',
               server: { id: serverId, name: server.name ?? serverId, url: server.url },
@@ -174,6 +211,7 @@ export async function createMcpAiSdkTools(input: {
               server.url,
               remoteTool.annotations,
             ),
+            hardRuleset: input.hardRuleset,
           })
           return input.registry.callTool(
             serverId,

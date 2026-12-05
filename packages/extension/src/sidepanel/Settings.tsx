@@ -554,13 +554,39 @@ export function SettingsView() {
     }
   }
 
+  function clearedRoutingPatch(
+    cfg: AppConfigType,
+    matches: (ref: string) => boolean,
+  ): { small_model?: null; routing?: Record<string, null> } {
+    const patch: { small_model?: null; routing?: Record<string, null> } = {}
+    if (cfg.small_model && matches(cfg.small_model)) {
+      patch.small_model = null
+    }
+    const routingPatch: Record<string, null> = {}
+    const routing = cfg.routing
+    if (routing) {
+      for (const key of ['system1Model', 'system2Model', 'researchModel', 'actorModel'] as const) {
+        const value = routing[key]
+        if (value && matches(value)) routingPatch[key] = null
+      }
+    }
+    if (Object.keys(routingPatch).length > 0) {
+      patch.routing = routingPatch
+    }
+    return patch
+  }
+
   async function toggleProvider(providerId: string, enabled: boolean) {
     if (!config) return
     setProviderError(providerId, null)
     const clearsDefault = !enabled && config.model?.startsWith(`${providerId}/`)
+    const routingCleanup = !enabled
+      ? clearedRoutingPatch(config, (ref) => ref.startsWith(`${providerId}/`))
+      : {}
     try {
       const response = await sendRequest('config.set', {
         model: clearsDefault ? null : undefined,
+        ...routingCleanup,
         provider: { [providerId]: { enabled } },
       })
       if (response.type === 'error') {
@@ -600,10 +626,12 @@ export function SettingsView() {
     const ref = `${provider.id}/${model.id}`
     const clearsDefault = !enabled && config.model === ref
     const setsFirstDefault = enabled && !config.model?.trim()
+    const routingCleanup = !enabled ? clearedRoutingPatch(config, (val) => val === ref) : {}
     setProviderError(provider.id, null)
     try {
       const response = await sendRequest('config.set', {
         model: clearsDefault ? null : setsFirstDefault ? ref : undefined,
+        ...routingCleanup,
         provider: {
           [provider.id]: {
             models: {
@@ -663,6 +691,9 @@ export function SettingsView() {
   async function setAllModelsEnabled(provider: ProviderInfo, enabled: boolean) {
     if (!config) return
     const clearsDefault = !enabled && config.model?.startsWith(`${provider.id}/`)
+    const routingCleanup = !enabled
+      ? clearedRoutingPatch(config, (ref) => ref.startsWith(`${provider.id}/`))
+      : {}
     const models = Object.fromEntries(
       provider.models.map((model) => [
         model.id,
@@ -673,6 +704,7 @@ export function SettingsView() {
     try {
       const response = await sendRequest('config.set', {
         model: clearsDefault ? null : undefined,
+        ...routingCleanup,
         provider: { [provider.id]: { models } },
       })
       if (response.type === 'error') {
@@ -987,21 +1019,23 @@ export function SettingsView() {
     }
   }
 
-  async function testModel() {
+  async function testModel(overrideModel?: string) {
+    const target = overrideModel ?? selectedModel
     setTestState('testing')
     setTestMessage('')
     try {
-      const response = await sendRequest(
-        'model.test',
-        selectedModel ? { model: selectedModel } : {},
-      )
+      const response = await sendRequest('model.test', target ? { model: target } : {})
       if (response.type === 'error') {
         throw new Error(String((response.payload as { message?: string })?.message))
       }
       const result = response.payload as { ok: boolean; text?: string; error?: string }
       if (result.ok) {
         setTestState('ok')
-        setTestMessage(result.text ? `Model replied: ${result.text}` : 'Model responded successfully.')
+        setTestMessage(
+          result.text
+            ? `${target ? `${target}: ` : ''}Model replied: ${result.text}`
+            : 'Model responded successfully.',
+        )
       } else {
         setTestState('error')
         setTestMessage(result.error ?? 'Model test failed.')
@@ -1009,6 +1043,58 @@ export function SettingsView() {
     } catch (err) {
       setTestState('error')
       setTestMessage(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function saveDecoupledMode(enabled: boolean) {
+    setError(null)
+    try {
+      const response = await sendRequest('config.set', { decoupledMode: enabled })
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      setConfig(response.payload as AppConfigType)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function saveRoutingField(
+    field: 'system1Model' | 'system2Model' | 'researchModel' | 'actorModel',
+    value: string,
+  ) {
+    setSavingModel(true)
+    setError(null)
+    try {
+      const response = await sendRequest('config.set', {
+        routing: { [field]: value.trim() ? value.trim() : null },
+      })
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      setConfig(response.payload as AppConfigType)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingModel(false)
+    }
+  }
+
+  async function saveSmallModel(value: string) {
+    setSavingModel(true)
+    setError(null)
+    try {
+      const response = await sendRequest('config.set', {
+        small_model: value.trim() ? value.trim() : null,
+      })
+      if (response.type === 'error') {
+        throw new Error(String((response.payload as { message?: string })?.message))
+      }
+      setConfig(response.payload as AppConfigType)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingModel(false)
     }
   }
 
@@ -2278,22 +2364,167 @@ export function SettingsView() {
               </select>
             </div>
 
-            {config?.small_model !== undefined ? (
-              <div className="settings-field">
-                <label htmlFor="small-model-input">Small model</label>
+            <div className="settings-decoupled-card">
+              <label className="settings-decoupled-toggle">
                 <input
-                  id="small-model-input"
-                  className="settings-input"
-                  type="text"
-                  value={config.small_model ?? ''}
-                  placeholder="provider/model-id"
-                  readOnly
+                  type="checkbox"
+                  checked={Boolean(config?.decoupledMode)}
+                  onChange={(e) => void saveDecoupledMode(e.target.checked)}
                 />
-                <p className="settings-hint">
-                  Used for lightweight tasks (titles, compaction). Set via config.
-                </p>
+                <span className="settings-decoupled-copy">
+                  <strong>Decoupled mode (System-1 + System-2)</strong>
+                  <span>
+                    Keep a fast frontline chat model responsive while a background orchestrator runs
+                    parallel read-only subagents and at most one exclusive webpage actor at a time.
+                  </span>
+                </span>
+              </label>
+
+              <div className="settings-field">
+                <label htmlFor="s2-model-select">
+                  Orchestrator model (System-2)
+                  <span className="settings-field-note">Plans & delegates background tasks</span>
+                </label>
+                <div className="settings-row">
+                  <select
+                    id="s2-model-select"
+                    className="settings-select"
+                    value={config?.routing?.system2Model ?? ''}
+                    disabled={savingModel || modelOptions.length === 0}
+                    onChange={(e) => void saveRoutingField('system2Model', e.target.value)}
+                  >
+                    <option value="">Same as default model</option>
+                    {modelOptions.map(({ provider, models }) => (
+                      <optgroup key={provider.id} label={provider.name}>
+                        {models.map((model) => {
+                          const value = `${provider.id}/${model.id}`
+                          return (
+                            <option key={value} value={value}>
+                              {modelLabel(model)}
+                            </option>
+                          )
+                        })}
+                      </optgroup>
+                    ))}
+                  </select>
+                  {config?.routing?.system2Model ? (
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      disabled={testState === 'testing'}
+                      onClick={() => void testModel(config.routing?.system2Model)}
+                    >
+                      Test
+                    </button>
+                  ) : null}
+                </div>
               </div>
-            ) : null}
+
+              <details className="settings-role-advanced">
+                <summary>Advanced role overrides</summary>
+                <div className="settings-role-grid">
+                  <div className="settings-field">
+                    <label htmlFor="s1-model-select">Frontline (System-1)</label>
+                    <select
+                      id="s1-model-select"
+                      className="settings-select"
+                      value={config?.routing?.system1Model ?? ''}
+                      disabled={savingModel || modelOptions.length === 0}
+                      onChange={(e) => void saveRoutingField('system1Model', e.target.value)}
+                    >
+                      <option value="">Same as default model</option>
+                      {modelOptions.map(({ provider, models }) => (
+                        <optgroup key={provider.id} label={provider.name}>
+                          {models.map((model) => {
+                            const value = `${provider.id}/${model.id}`
+                            return (
+                              <option key={value} value={value}>
+                                {modelLabel(model)}
+                              </option>
+                            )
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor="reader-model-select">Reader subagents (read-only)</label>
+                    <select
+                      id="reader-model-select"
+                      className="settings-select"
+                      value={config?.routing?.researchModel ?? ''}
+                      disabled={savingModel || modelOptions.length === 0}
+                      onChange={(e) => void saveRoutingField('researchModel', e.target.value)}
+                    >
+                      <option value="">Same as orchestrator</option>
+                      {modelOptions.map(({ provider, models }) => (
+                        <optgroup key={provider.id} label={provider.name}>
+                          {models.map((model) => {
+                            const value = `${provider.id}/${model.id}`
+                            return (
+                              <option key={value} value={value}>
+                                {modelLabel(model)}
+                              </option>
+                            )
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor="actor-model-select">Actor subagent (exclusive lock)</label>
+                    <select
+                      id="actor-model-select"
+                      className="settings-select"
+                      value={config?.routing?.actorModel ?? ''}
+                      disabled={savingModel || modelOptions.length === 0}
+                      onChange={(e) => void saveRoutingField('actorModel', e.target.value)}
+                    >
+                      <option value="">Same as orchestrator</option>
+                      {modelOptions.map(({ provider, models }) => (
+                        <optgroup key={provider.id} label={provider.name}>
+                          {models.map((model) => {
+                            const value = `${provider.id}/${model.id}`
+                            return (
+                              <option key={value} value={value}>
+                                {modelLabel(model)}
+                              </option>
+                            )
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor="small-model-select">Small model (compaction)</label>
+                    <select
+                      id="small-model-select"
+                      className="settings-select"
+                      value={config?.small_model ?? ''}
+                      disabled={savingModel || modelOptions.length === 0}
+                      onChange={(e) => void saveSmallModel(e.target.value)}
+                    >
+                      <option value="">Same as active model</option>
+                      {modelOptions.map(({ provider, models }) => (
+                        <optgroup key={provider.id} label={provider.name}>
+                          {models.map((model) => {
+                            const value = `${provider.id}/${model.id}`
+                            return (
+                              <option key={value} value={value}>
+                                {modelLabel(model)}
+                              </option>
+                            )
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </details>
+            </div>
 
             <div className="settings-row">
               <button

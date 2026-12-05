@@ -278,6 +278,7 @@ interface A11yTreeResult {
 
       function walkNode(el: Element, indent: number) {
         if (indent > depthLimit || !el || !el.tagName) return
+        if (el.id === 'ba-agent-indicator-root') return
 
         const visible = elementIsWorthShowing(el, mode, subtreeOnly)
         const includeThis = visible || (subtreeOnly && indent === 0)

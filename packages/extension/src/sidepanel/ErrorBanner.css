@@ -1,27 +1,26 @@
 .error-banner {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 7px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--err) 36%, var(--border));
-  border-left: 3px solid var(--err);
-  background: color-mix(in srgb, var(--err) 8%, var(--bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--err) 35%, var(--border));
+  background: var(--err-soft);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
 }
 
 .error-banner-compact {
-  padding: 10px 12px;
-  gap: 6px;
+  padding: 9px 11px;
+  gap: 5px;
   font-size: 12px;
 }
 
 .error-banner-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 7px;
 }
 
 .error-banner-icon {
@@ -35,7 +34,7 @@
 .error-banner-title {
   flex: 1;
   min-width: 0;
-  font-weight: 600;
+  font-weight: 560;
   color: var(--err);
   word-break: break-word;
 }
@@ -46,7 +45,7 @@
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
   padding: 0 4px;
   border-radius: 4px;
@@ -56,7 +55,7 @@
 
 .error-banner-dismiss:hover {
   color: var(--text);
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: var(--bg-subtle);
 }
 
 .error-banner-summary {
@@ -66,18 +65,18 @@
 }
 
 .error-banner-fix {
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   color: var(--text);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
   word-break: break-word;
 }
 
 .error-banner-fix strong {
-  font-weight: 600;
+  font-weight: 560;
   color: var(--text);
 }
 
@@ -91,26 +90,26 @@
 .error-banner-footer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .error-banner-action {
   appearance: none;
   align-self: flex-start;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-soft);
-  color: var(--accent);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
   font: inherit;
   font-size: 12px;
-  font-weight: 550;
-  padding: 5px 10px;
+  font-weight: 500;
+  padding: 4px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background-color var(--motion-fast) var(--ease-out);
 }
 
 .error-banner-action:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--bg-subtle);
 }
 
 .error-banner-details {
@@ -123,7 +122,6 @@
   cursor: pointer;
   user-select: none;
   color: var(--muted);
-  transition: color var(--motion-fast) var(--ease-out);
 }
 
 .error-banner-details summary:hover {
@@ -142,7 +140,7 @@
   display: block;
   width: 100%;
   padding: 7px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text-secondary);
@@ -156,16 +154,16 @@
 .error-banner-copy {
   appearance: none;
   border: 1px solid var(--border);
-  background: var(--bg-subtle);
+  background: var(--bg-elevated);
   color: var(--text-secondary);
   font: inherit;
   font-size: 11px;
   padding: 3px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
 }
 
 .error-banner-copy:hover {
   color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-color: var(--border-strong);
 }

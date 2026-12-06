@@ -2,7 +2,7 @@
 
 A BYOK Chrome extension that acts on the web like a user — with any connectable LLM provider, permissions you control, and optional remote MCP tools.
 
-**Latest release: [v0.5.1](https://github.com/dhruvbhavsar0612/browser-agent/releases/tag/v0.5.1)** · License: [MIT](LICENSE)
+**[Download the latest release](https://github.com/dhruvbhavsar0612/browser-agent/releases/latest)** · License: [MIT](LICENSE)
 
 ## Install (downloadable build)
 
@@ -10,33 +10,40 @@ A BYOK Chrome extension that acts on the web like a user — with any connectabl
 2. Download **`browser-agent-extension-*.zip`**
 3. Unzip it
 4. Chrome → `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select the unzipped folder
-5. Open the side panel → gear opens **Settings** (new tab) → enable a provider, connect (API key or OAuth), enable models → return to **Chat**
+5. Open the side panel and click the gear to open **Settings** in a new tab. Connect a provider under **Providers**, enable a model under **Models**, then return to **Chat**.
 
 API keys and OAuth tokens stay in an encrypted local vault. Nothing in the zip contains secrets.
 
-## Status
+## What’s new in v0.6.0
 
-**v0.5.1** — Patch: chat history keeps updating after tool errors; clicks on zero-size or hidden refs no longer fail with a dead bounding-box error. **v0.5.0** — Settings as a dedicated tab, searchable MCP, thinking effort + compaction, default agent **act**. Sprints 0–5 complete; Sprint 6 polish in progress.
+- **Redesigned side panel and Settings.** Settings now has dedicated pages for providers, models, permissions, MCP connectors, context, and backups.
+- **Optional split agent runtime.** Enable it under **Settings → General → Orchestration & model roles**. The frontline agent handles the conversation, the orchestrator delegates read-only research, and one acting agent at a time can make browser changes within the configured permissions. You can configure models separately for those roles.
+
+See the [release notes](https://github.com/dhruvbhavsar0612/browser-agent/releases/tag/v0.6.0) for details and [all releases](https://github.com/dhruvbhavsar0612/browser-agent/releases) for earlier versions.
+
+## Capabilities
 
 | Capability | Status |
 |------------|--------|
-| Settings tab (separate browser tab) | ✅ |
+| Dedicated Settings tab with separate pages for providers, models, and permissions | ✅ |
 | BYOK providers + encrypted vault | ✅ |
 | OAuth Connect (ChatGPT / Claude) | ✅ |
 | Gemini (Google AI Studio) + OpenRouter + OpenAI-compatible | ✅ |
 | Enable models per provider + thinking effort | ✅ |
 | Streaming chat + session history + light/dark | ✅ |
-| Agents: **act** (default) / **browse** (read-only) | ✅ |
-| Browser read tools (tabs, a11y read, grep, navigate, screenshot) | ✅ |
+| Chat modes: **Ask** (read-only) and **Act** (browser interaction) | ✅ |
+| Optional orchestration with read-only research and role-specific models | ✅ |
+| Browser read tools (tab listing, accessibility tree, text search, screenshot) | ✅ |
 | Browser act tools (click / type / scroll / hover / select) | ✅ |
 | Visual indicator / tab groups / clipboard-safe paste | ✅ |
 | Permission ask UI (Once / Always / Reject) | ✅ |
-| Plan / Ask / Auto execution modes | ✅ |
+| **Act** can prompt before actions or run automatically, subject to site rules | ✅ |
 | Site rules + sensitive path defaults | ✅ |
 | Doom-loop pause + continue/stop | ✅ |
 | Session compaction | ✅ |
 | Remote MCP (presets + manual + Official Registry) | ✅ |
-| Keyboard shortcuts / export-import / threat-model onboarding | ⏳ Sprint 6 remaining |
+| Local chat transcript export and restore | ✅ |
+| Keyboard shortcuts / threat-model onboarding | ⏳ Planned |
 
 ## Quick start (from source)
 
@@ -59,9 +66,9 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for details.
 ### Try it
 
 1. Open any page (e.g. `https://example.com`)
-2. Side panel → agent defaults to **act** (switch to **browse** for read-only)
-3. Ask: *“What’s on this page?”* or *“List my tabs”*
-4. You should see tools like `page_read`, `tabs_list`, `page_grep` in the chat
+2. In the side panel, select **Ask** to inspect the page without changing it.
+3. Ask *“What’s on this page?”* or *“List my tabs.”* The chat can use tools such as `page_read`, `tabs_list`, and `page_grep`.
+4. Switch to **Act** when you want the agent to navigate or interact with a page. Your permissions still apply.
 
 OpenAI-compatible endpoints (e.g. OpenCode Zen) work: set **Base URL** + key in Settings; models load from `{baseURL}/models`.
 
@@ -76,7 +83,8 @@ OpenAI-compatible endpoints (e.g. OpenCode Zen) work: set **Base URL** + key in 
 
 ### Agent runtime
 - Multi-step drain loop (`streamText` + tools + step limit)
-- Agents: **act** (ask-gated actions, default), **browse** (read-only)
+- **Ask** uses the read-only `browse` agent; **Act** uses the `act` agent and follows the configured action policy.
+- The optional split runtime uses an action lease to limit browser changes to one acting agent at a time.
 - Ordered stream segments: text, reasoning, tool-call, tool-result
 - Session compaction when context grows large
 
@@ -87,7 +95,7 @@ OpenAI-compatible endpoints (e.g. OpenCode Zen) work: set **Base URL** + key in 
 | `tabs_list` / `tabs_focus` / `tabs_open` / `tabs_close` | Tab management |
 | `page_read` | Accessibility tree with `ref_N` ids |
 | `page_grep` | Search page text / labels |
-| `navigate` | Go to URL (allowed on **act**; denied on **browse**) |
+| `navigate` | Go to a URL in **Act**; unavailable in **Ask** |
 | `page_screenshot` | Viewport capture (CDP, with `captureVisibleTab` fallback) |
 | `click` / `type` / `scroll` / `hover` / `select` | Act tools (permission-gated) |
 
@@ -105,8 +113,9 @@ OpenAI-compatible endpoints (e.g. OpenCode Zen) work: set **Base URL** + key in 
 | **Release** | Push tag `v*` / semver (or manual dispatch) | Same checks → attach zip to a GitHub Release with install notes |
 
 ```bash
-git tag v0.5.1
-git push origin v0.5.1
+VERSION=vX.Y.Z # Replace with the new release version.
+git tag "$VERSION"
+git push origin "$VERSION"
 ```
 
 Do not create a Release from the GitHub UI alone — push a tag (or use **Actions → Release → Run workflow**) so the zip is built. See [RELEASE.md](docs/RELEASE.md).
@@ -147,6 +156,6 @@ Do not create a Release from the GitHub UI alone — push a tag (or use **Action
 
 ## Roadmap (next)
 
-1. **Sprint 6 remaining** — Keyboard shortcuts, export/import, threat-model onboarding ([DHR-71](https://linear.app/dhruvsprojects/issue/DHR-71) / [72](https://linear.app/dhruvsprojects/issue/DHR-72) / [73](https://linear.app/dhruvsprojects/issue/DHR-73))
+1. **Sprint 6 remaining** — Keyboard shortcuts, broader export/import, threat-model onboarding ([DHR-71](https://linear.app/dhruvsprojects/issue/DHR-71) / [72](https://linear.app/dhruvsprojects/issue/DHR-72) / [73](https://linear.app/dhruvsprojects/issue/DHR-73))
 2. **Contributor experience** — GitHub templates, CONTRIBUTING guide, labels for external PRs
 3. **Polish & distribution** — Chrome Web Store packaging when ready
